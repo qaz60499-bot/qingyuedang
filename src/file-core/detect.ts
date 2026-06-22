@@ -4,7 +4,6 @@ import type { FileKind, FileMeta } from '../app/types'
 const MIME_KIND: Record<string, FileKind> = {
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
-  'application/vnd.ms-excel': 'xlsx',
   'text/markdown': 'md',
   'text/html': 'html',
   'text/csv': 'csv',
@@ -15,14 +14,9 @@ const MIME_KIND: Record<string, FileKind> = {
 
 export function detectFileKind(file: File): FileKind {
   const name = file.name.toLowerCase()
-  const byMime = MIME_KIND[file.type]
 
   if (name.endsWith('.lottie')) {
     return 'lottie'
-  }
-
-  if (byMime) {
-    return byMime
   }
 
   for (const format of SUPPORTED_FORMATS) {
@@ -35,7 +29,7 @@ export function detectFileKind(file: File): FileKind {
     return 'pdf'
   }
 
-  return 'unknown'
+  return MIME_KIND[file.type] ?? 'unknown'
 }
 
 export function formatBytes(bytes: number): string {

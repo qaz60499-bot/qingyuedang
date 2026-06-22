@@ -47,7 +47,7 @@ function onDrop(event: DragEvent) {
     </div>
     <h1 id="file-entry-title">打开就能看，需要时再改</h1>
     <p class="lead">
-      Word 转为连续阅读，Excel 与 CSV 可切卡片，Markdown 默认渲染，HTML 使用安全预览，JSON 以折叠树查看。
+      Word 转为连续阅读，Excel 与 CSV 可排序和切换卡片，Markdown 默认渲染，HTML 使用安全预览，JSON 与 Lottie 可直接查看。
     </p>
 
     <button class="primary-action" type="button" @click="openPicker">

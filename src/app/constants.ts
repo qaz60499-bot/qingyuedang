@@ -15,7 +15,7 @@ export const SUPPORTED_FORMATS: Array<{
   {
     kind: 'xlsx',
     label: 'Excel',
-    extensions: ['.xlsx', '.xls'],
+    extensions: ['.xlsx'],
     description: '表格/卡片模式、单元格轻编辑、XLSX/CSV 导出',
   },
   {
@@ -46,7 +46,7 @@ export const SUPPORTED_FORMATS: Array<{
     kind: 'lottie',
     label: 'Lottie',
     extensions: ['.lottie'],
-    description: 'dotLottie animation preview and JSON export',
+    description: 'dotLottie 动画预览、源码查看与 JSON 导出',
   },
   {
     kind: 'txt',

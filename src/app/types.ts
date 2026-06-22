@@ -84,6 +84,14 @@ export interface DraftRecord {
   document: ParsedDocument
 }
 
+export interface ReadingProgress {
+  id: string
+  scrollTop: number
+  viewMode: ReaderViewMode
+  activeSheetIndex?: number
+  updatedAt: number
+}
+
 export interface AppSettings {
   theme: ThemeMode
   fontScale: number

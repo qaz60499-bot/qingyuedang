@@ -17,6 +17,7 @@ let animation: {
   destroy: () => void
   goToAndPlay: (value: number, isFrame?: boolean) => void
 } | undefined
+let loadSequence = 0
 
 const metadata = computed(() => props.document.jsonAnimation)
 const durationSeconds = computed(() => {
@@ -32,10 +33,13 @@ onMounted(loadAnimation)
 watch(() => props.document.rawText, loadAnimation)
 
 onBeforeUnmount(() => {
+  loadSequence += 1
   animation?.destroy()
 })
 
 async function loadAnimation() {
+  const sequence = ++loadSequence
+  const source = props.document.rawText
   animation?.destroy()
   animation = undefined
   loading.value = true
@@ -43,25 +47,41 @@ async function loadAnimation() {
 
   await nextTick()
 
-  if (!containerRef.value) {
+  const container = containerRef.value
+  if (!container || sequence !== loadSequence) {
     return
   }
 
   try {
     const lottie = await import('lottie-web/build/player/lottie_light')
-    const animationData = JSON.parse(props.document.rawText)
-    animation = lottie.default.loadAnimation({
-      container: containerRef.value,
+    if (sequence !== loadSequence) {
+      return
+    }
+
+    const animationData = JSON.parse(source)
+    const nextAnimation = lottie.default.loadAnimation({
+      container,
       renderer: 'svg',
       loop: true,
       autoplay: true,
       animationData,
     })
+
+    if (sequence !== loadSequence) {
+      nextAnimation.destroy()
+      return
+    }
+
+    animation = nextAnimation
     isPlaying.value = true
   } catch (exception) {
-    error.value = exception instanceof Error ? exception.message : '动画加载失败'
+    if (sequence === loadSequence) {
+      error.value = exception instanceof Error ? exception.message : '动画加载失败'
+    }
   } finally {
-    loading.value = false
+    if (sequence === loadSequence) {
+      loading.value = false
+    }
   }
 }
 

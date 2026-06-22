@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
+  ArrowUpDown,
   BookOpen,
   Download,
   Eye,
@@ -15,10 +18,11 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   SquarePen,
+  Star,
   Trash2,
 } from '@lucide/vue'
 import { DEFAULT_SETTINGS } from './app/constants'
-import type { AppSettings, ParsedDocument, ReaderViewMode, RecentRecord, TableCellValue } from './app/types'
+import type { AppSettings, ParsedDocument, ReaderViewMode, ReadingProgress, RecentRecord, TableCellValue } from './app/types'
 import ExportPanel from './components/ExportPanel.vue'
 import FileDropZone from './components/FileDropZone.vue'
 import JsonTree from './components/JsonTree.vue'
@@ -26,8 +30,10 @@ import LottiePreview from './components/LottiePreview.vue'
 import SegmentedControl from './components/SegmentedControl.vue'
 import StatusNotice from './components/StatusNotice.vue'
 import {
+  sortTableRows,
   switchSheet,
   updateTableCell,
+  type TableSortDirection,
 } from './editors/tableEditing'
 import { createFileMeta, formatBytes } from './file-core/detect'
 import { parseFile } from './parsers'
@@ -35,12 +41,15 @@ import { buildInteractiveSandboxSrcDoc, buildSandboxSrcDoc } from './security/sa
 import {
   clearLocalData,
   getDraft,
+  getReadingProgress,
   listRecents,
   loadSettings,
   removeLocalRecord,
   saveDraft,
+  saveReadingProgress,
   saveRecent,
   saveSettings,
+  setRecentFavorite,
 } from './storage/db'
 import { findMatches, highlightText } from './utils/search'
 
@@ -65,10 +74,14 @@ const showExport = ref(false)
 const showDisplay = ref(false)
 const htmlInteractivePreview = ref(false)
 const query = ref('')
+const sortColumn = ref<number | null>(null)
+const sortDirection = ref<TableSortDirection>('asc')
+const readingProgressPercent = ref(0)
 const busy = ref<BusyState | null>(null)
 const toast = ref('')
 const error = ref('')
 let draftTimer: number | undefined
+let readingProgressTimer: number | undefined
 let editSequence = 0
 
 const searchMatches = computed(() => {
@@ -84,7 +97,7 @@ const currentSheet = computed(() => {
   return doc?.sheets?.[doc.activeSheetIndex ?? 0]
 })
 
-const visibleRows = computed<TableRowView[]>(() => {
+const filteredRows = computed<TableRowView[]>(() => {
   const sheet = currentSheet.value
   const normalizedQuery = query.value.trim().toLowerCase()
 
@@ -101,64 +114,34 @@ const visibleRows = computed<TableRowView[]>(() => {
 
       return row.join(' ').toLowerCase().includes(normalizedQuery)
     })
-    .slice(0, 250)
 })
 
-const viewOptions = computed(() => {
-  const doc = currentDocument.value
-  if (!doc) {
-    return []
-  }
+const visibleRows = computed<TableRowView[]>(() => {
+  const rows = sortColumn.value === null
+    ? filteredRows.value
+    : sortTableRows(filteredRows.value, sortColumn.value, sortDirection.value)
 
-  if (doc.kind === 'xlsx' || doc.kind === 'csv') {
-    return [
-      { value: 'cards', label: '卡片' },
-      { value: 'table', label: '表格' },
-    ]
-  }
-
-  if (doc.kind === 'md') {
-    return [
-      { value: 'preview', label: '预览' },
-      { value: 'source', label: '源码' },
-    ]
-  }
-
-  if (doc.kind === 'html') {
-    return [
-      { value: 'preview', label: '预览' },
-      { value: 'source', label: '源码' },
-      { value: 'text', label: '文本' },
-    ]
-  }
-
-  if (doc.kind === 'json' || doc.kind === 'lottie') {
-    return [
-      ...(doc.jsonAnimation ? [{ value: 'animation', label: '动画' }] : []),
-      { value: 'tree', label: '树' },
-      { value: 'source', label: '源码' },
-    ]
-  }
-
-  if (doc.kind === 'docx') {
-    return [
-      { value: 'document', label: '阅读' },
-      { value: 'source', label: '文字' },
-    ]
-  }
-
-  return [
-    { value: 'text', label: '阅读' },
-    { value: 'source', label: '编辑' },
-  ]
+  return rows.slice(0, 250)
 })
+
+const viewOptions = computed(() => currentDocument.value ? getViewOptions(currentDocument.value) : [])
 
 const recentPreview = computed(() => recents.value.slice(0, 5))
 
 onMounted(async () => {
+  window.addEventListener('scroll', handleReaderScroll, { passive: true })
+  window.addEventListener('pagehide', persistCurrentReadingProgress)
   settings.value = await loadSettings()
   applyTheme(settings.value)
   recents.value = await listRecents()
+})
+
+onBeforeUnmount(() => {
+  persistCurrentReadingProgress()
+  window.removeEventListener('scroll', handleReaderScroll)
+  window.removeEventListener('pagehide', persistCurrentReadingProgress)
+  window.clearTimeout(draftTimer)
+  window.clearTimeout(readingProgressTimer)
 })
 
 watch(
@@ -179,15 +162,42 @@ watch(
 
     window.clearTimeout(draftTimer)
     draftTimer = window.setTimeout(async () => {
-      await saveDraft(document)
       await saveRecent(document)
+      await saveDraft(document)
       recents.value = await listRecents()
     }, 700)
   },
   { deep: true },
 )
 
+async function activateDocument(sourceDocument: ParsedDocument) {
+  const progress = await getReadingProgress(sourceDocument.id)
+  const supportedModes = new Set(getViewOptions(sourceDocument).map((option) => option.value))
+  const activeSheetIndex = progress?.activeSheetIndex !== undefined && sourceDocument.sheets?.[progress.activeSheetIndex]
+    ? progress.activeSheetIndex
+    : sourceDocument.activeSheetIndex
+
+  resetTableSort()
+  currentDocument.value = {
+    ...sourceDocument,
+    viewMode: progress && supportedModes.has(progress.viewMode)
+      ? progress.viewMode
+      : sourceDocument.viewMode,
+    activeSheetIndex,
+  }
+  activeTab.value = 'files'
+
+  await nextTick()
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => {
+      window.scrollTo({ top: progress?.scrollTop ?? 0, behavior: 'auto' })
+      updateReadingProgressPercent()
+    })
+  })
+}
+
 async function handleFile(file: File) {
+  editSequence += 1
   error.value = ''
   toast.value = ''
   query.value = ''
@@ -210,11 +220,10 @@ async function handleFile(file: File) {
 
     const existingDraft = await getDraft(meta.id)
     if (existingDraft) {
-      currentDocument.value = existingDraft.document
+      await activateDocument(existingDraft.document)
       htmlInteractivePreview.value = false
-      toast.value = '已恢复此文件的本机草稿。'
+      toast.value = '已恢复此文件的本机草稿和上次阅读位置。'
       busy.value = null
-      activeTab.value = 'files'
       return
     }
 
@@ -226,11 +235,10 @@ async function handleFile(file: File) {
       },
     })
 
-    currentDocument.value = parsed
+    await activateDocument(parsed)
     htmlInteractivePreview.value = false
     await saveRecent(parsed)
     recents.value = await listRecents()
-    activeTab.value = 'files'
   } catch (exception) {
     error.value = exception instanceof Error ? exception.message : '打开文件失败'
   } finally {
@@ -239,24 +247,32 @@ async function handleFile(file: File) {
 }
 
 async function openRecent(record: RecentRecord) {
+  editSequence += 1
   const draft = await getDraft(record.id)
   if (!draft) {
     error.value = '出于隐私设计，轻阅档不保存原文件内容。请重新选择本机文件打开。'
     return
   }
 
-  currentDocument.value = draft.document
+  await activateDocument(draft.document)
   query.value = ''
   isEditing.value = false
   htmlInteractivePreview.value = false
-  activeTab.value = 'files'
-  toast.value = '已打开本机草稿。'
+  toast.value = '已打开本机草稿并恢复阅读位置。'
+}
+
+async function toggleFavorite(record: RecentRecord) {
+  const favorite = !record.favorite
+  await setRecentFavorite(record.id, favorite)
+  recents.value = await listRecents()
+  toast.value = favorite ? '已收藏并置顶该文件。' : '已取消收藏。'
 }
 
 async function removeRecord(id: string) {
   await removeLocalRecord(id)
   recents.value = await listRecents()
   if (currentDocument.value?.id === id) {
+    editSequence += 1
     currentDocument.value = null
   }
 }
@@ -266,6 +282,7 @@ async function clearAllData() {
     return
   }
 
+  editSequence += 1
   await clearLocalData()
   recents.value = []
   currentDocument.value = null
@@ -273,12 +290,17 @@ async function clearAllData() {
 }
 
 function closeReader() {
+  persistCurrentReadingProgress()
+  editSequence += 1
   currentDocument.value = null
   isEditing.value = false
   showExport.value = false
   showDisplay.value = false
   htmlInteractivePreview.value = false
   query.value = ''
+  readingProgressPercent.value = 0
+  resetTableSort()
+  window.requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'auto' }))
 }
 
 function setViewMode(value: string) {
@@ -290,6 +312,7 @@ function setViewMode(value: string) {
     ...currentDocument.value,
     viewMode: value as ReaderViewMode,
   }
+  persistCurrentReadingProgress()
 }
 
 function toggleEditing() {
@@ -314,6 +337,7 @@ async function updateEditableText(value: string) {
     return
   }
 
+  const documentId = document.id
   currentDocument.value = {
     ...document,
     editableText: value,
@@ -324,7 +348,7 @@ async function updateEditableText(value: string) {
   const sequence = ++editSequence
   const { updateSourceDocument } = await import('./editors/documentEditing')
 
-  if (sequence === editSequence && currentDocument.value) {
+  if (sequence === editSequence && currentDocument.value?.id === documentId) {
     currentDocument.value = updateSourceDocument(currentDocument.value, value, settings.value)
   }
 }
@@ -344,11 +368,133 @@ function selectSheet(index: number) {
   }
 
   currentDocument.value = switchSheet(currentDocument.value, index)
+  resetTableSort()
+  persistCurrentReadingProgress()
+}
+
+function setSortColumn(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  sortColumn.value = value === '' ? null : Number(value)
+  sortDirection.value = 'asc'
+}
+
+function toggleSortColumn(index: number) {
+  if (sortColumn.value === index) {
+    sortDirection.value = sortDirection.value === 'asc' ? 'desc' : 'asc'
+    return
+  }
+
+  sortColumn.value = index
+  sortDirection.value = 'asc'
+}
+
+function toggleSortDirection() {
+  if (sortColumn.value === null) {
+    return
+  }
+
+  sortDirection.value = sortDirection.value === 'asc' ? 'desc' : 'asc'
+}
+
+function resetTableSort() {
+  sortColumn.value = null
+  sortDirection.value = 'asc'
+}
+
+function tableAriaSort(index: number): 'ascending' | 'descending' | 'none' {
+  if (sortColumn.value !== index) {
+    return 'none'
+  }
+
+  return sortDirection.value === 'asc' ? 'ascending' : 'descending'
+}
+
+function handleReaderScroll() {
+  if (!currentDocument.value) {
+    return
+  }
+
+  updateReadingProgressPercent()
+  window.clearTimeout(readingProgressTimer)
+  readingProgressTimer = window.setTimeout(persistCurrentReadingProgress, 220)
+}
+
+function updateReadingProgressPercent() {
+  if (!currentDocument.value) {
+    readingProgressPercent.value = 0
+    return
+  }
+
+  const maximum = Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
+  readingProgressPercent.value = maximum === 0
+    ? 100
+    : Math.min(100, Math.max(0, (window.scrollY / maximum) * 100))
+}
+
+function persistCurrentReadingProgress() {
+  const activeDocument = currentDocument.value
+  if (!activeDocument) {
+    return
+  }
+
+  const progress: ReadingProgress = {
+    id: activeDocument.id,
+    scrollTop: Math.max(0, window.scrollY),
+    viewMode: activeDocument.viewMode,
+    activeSheetIndex: activeDocument.activeSheetIndex,
+    updatedAt: Date.now(),
+  }
+
+  void saveReadingProgress(progress)
 }
 
 function copySearchPreview(preview: string) {
   void navigator.clipboard?.writeText(preview)
   toast.value = '已复制命中片段。'
+}
+
+function getViewOptions(document: ParsedDocument): Array<{ value: ReaderViewMode; label: string }> {
+  if (document.kind === 'xlsx' || document.kind === 'csv') {
+    return [
+      { value: 'cards', label: '卡片' },
+      { value: 'table', label: '表格' },
+    ]
+  }
+
+  if (document.kind === 'md') {
+    return [
+      { value: 'preview', label: '预览' },
+      { value: 'source', label: '源码' },
+    ]
+  }
+
+  if (document.kind === 'html') {
+    return [
+      { value: 'preview', label: '预览' },
+      { value: 'source', label: '源码' },
+      { value: 'text', label: '文本' },
+    ]
+  }
+
+  if (document.kind === 'json' || document.kind === 'lottie') {
+    return [
+      ...(document.jsonAnimation ? [{ value: 'animation' as const, label: '动画' }] : []),
+      { value: 'tree', label: '树' },
+      { value: 'source', label: '源码' },
+    ]
+  }
+
+  if (document.kind === 'docx') {
+    return [
+      { value: 'document', label: '阅读' },
+      { value: 'source', label: '文字' },
+    ]
+  }
+
+  return [
+    { value: 'text', label: '阅读' },
+    { value: 'source', label: '编辑' },
+  ]
 }
 
 function applyTheme(value: AppSettings) {
@@ -405,8 +551,11 @@ function formatKind(kind: string): string {
               @click="openRecent(record)"
             >
               <span class="file-pill">{{ formatKind(record.kind) }}</span>
-              <span>
-                <strong>{{ record.name }}</strong>
+              <span class="recent-copy">
+                <strong>
+                  {{ record.name }}
+                  <Star v-if="record.favorite" class="favorite-inline" :size="14" fill="currentColor" aria-label="已收藏" />
+                </strong>
                 <small>{{ formatBytes(record.size) }} · {{ record.draftUpdatedAt ? '有草稿' : '最近打开' }}</small>
               </span>
             </button>
@@ -431,17 +580,29 @@ function formatKind(kind: string): string {
           </header>
 
           <div v-if="recents.length" class="recent-list">
-            <article v-for="record in recents" :key="record.id" class="record-card">
+            <article v-for="record in recents" :key="record.id" class="record-card" :class="{ favorite: record.favorite }">
               <button class="record-main" type="button" @click="openRecent(record)">
                 <span class="file-pill">{{ formatKind(record.kind) }}</span>
-                <span>
+                <span class="recent-copy">
                   <strong>{{ record.name }}</strong>
                   <small>{{ formatBytes(record.size) }} · {{ record.draftUpdatedAt ? '草稿已保存' : '仅元数据' }}</small>
                 </span>
               </button>
-              <button class="icon-button" type="button" aria-label="删除记录" @click="removeRecord(record.id)">
-                <Trash2 :size="18" aria-hidden="true" />
-              </button>
+              <div class="record-actions">
+                <button
+                  class="icon-button favorite-button"
+                  :class="{ active: record.favorite }"
+                  type="button"
+                  :aria-label="record.favorite ? '取消收藏' : '收藏并置顶'"
+                  :aria-pressed="Boolean(record.favorite)"
+                  @click="toggleFavorite(record)"
+                >
+                  <Star :size="18" :fill="record.favorite ? 'currentColor' : 'none'" aria-hidden="true" />
+                </button>
+                <button class="icon-button" type="button" aria-label="删除记录" @click="removeRecord(record.id)">
+                  <Trash2 :size="18" aria-hidden="true" />
+                </button>
+              </div>
             </article>
           </div>
 
@@ -498,7 +659,7 @@ function formatKind(kind: string): string {
           </label>
 
           <StatusNotice>
-            文件内容、草稿和最近记录仅保存在当前浏览器。Service Worker 只缓存应用静态资源，不默认缓存用户导入文件。
+            文件内容、草稿、收藏和阅读位置仅保存在当前浏览器。Service Worker 只缓存应用静态资源，不默认缓存用户导入文件。
           </StatusNotice>
 
           <button class="danger-button full" type="button" @click="clearAllData">
@@ -521,6 +682,9 @@ function formatKind(kind: string): string {
         <button class="icon-button" type="button" aria-label="导出" @click="showExport = true">
           <Download :size="20" aria-hidden="true" />
         </button>
+        <div class="reading-progress" aria-hidden="true">
+          <span :style="{ width: `${readingProgressPercent}%` }" />
+        </div>
       </header>
 
       <section class="reader-body" :style="{ '--reader-scale': settings.fontScale }">
@@ -549,7 +713,7 @@ function formatKind(kind: string): string {
         <div v-if="currentDocument.sheets?.length" class="sheet-tabs" role="tablist" aria-label="工作表">
           <button
             v-for="(sheet, index) in currentDocument.sheets"
-            :key="sheet.name"
+            :key="`${index}-${sheet.name}`"
             type="button"
             :class="{ active: (currentDocument.activeSheetIndex ?? 0) === index }"
             @click="selectSheet(index)"
@@ -557,6 +721,33 @@ function formatKind(kind: string): string {
             {{ sheet.name }}
           </button>
         </div>
+
+        <section v-if="currentSheet" class="table-tools" aria-label="表格工具">
+          <div class="table-summary">
+            <strong>{{ filteredRows.length }}</strong>
+            <span>{{ query ? `条匹配，共 ${currentSheet.rows.length} 行` : `行数据 · ${currentSheet.headers.length} 列` }}</span>
+          </div>
+          <label class="table-sort-field">
+            <span>排序</span>
+            <select :value="sortColumn ?? ''" @change="setSortColumn">
+              <option value="">原始顺序</option>
+              <option v-for="(header, index) in currentSheet.headers" :key="`${index}-${header}`" :value="index">
+                {{ header }}
+              </option>
+            </select>
+          </label>
+          <button
+            class="sort-direction-button"
+            type="button"
+            :disabled="sortColumn === null"
+            :aria-label="sortDirection === 'asc' ? '切换为降序' : '切换为升序'"
+            @click="toggleSortDirection"
+          >
+            <ArrowUp v-if="sortDirection === 'asc'" :size="17" aria-hidden="true" />
+            <ArrowDown v-else :size="17" aria-hidden="true" />
+            {{ sortDirection === 'asc' ? '升序' : '降序' }}
+          </button>
+        </section>
 
         <article class="reader-surface" :class="[`kind-${currentDocument.kind}`, `mode-${currentDocument.viewMode}`, settings.tableDensity]">
           <template v-if="isEditing && ['txt', 'md', 'html', 'json', 'lottie', 'docx'].includes(currentDocument.kind)">
@@ -599,7 +790,18 @@ function formatKind(kind: string): string {
               <table>
                 <thead>
                   <tr>
-                    <th v-for="header in currentSheet.headers" :key="header">{{ header }}</th>
+                    <th
+                      v-for="(header, colIndex) in currentSheet.headers"
+                      :key="`${colIndex}-${header}`"
+                      :aria-sort="tableAriaSort(colIndex)"
+                    >
+                      <button class="table-sort-button" type="button" @click="toggleSortColumn(colIndex)">
+                        <span>{{ header }}</span>
+                        <ArrowUp v-if="sortColumn === colIndex && sortDirection === 'asc'" :size="15" aria-hidden="true" />
+                        <ArrowDown v-else-if="sortColumn === colIndex" :size="15" aria-hidden="true" />
+                        <ArrowUpDown v-else :size="15" aria-hidden="true" />
+                      </button>
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -616,8 +818,8 @@ function formatKind(kind: string): string {
                 </tbody>
               </table>
             </div>
-            <p v-if="visibleRows.length < (currentSheet?.rows.length ?? 0)" class="table-note">
-              当前仅渲染前 250 行以保持手机流畅，可通过搜索缩小范围后导出。
+            <p v-if="visibleRows.length < filteredRows.length" class="table-note">
+              当前仅渲染前 250 条匹配结果以保持手机流畅，可继续缩小搜索范围。
             </p>
           </template>
 

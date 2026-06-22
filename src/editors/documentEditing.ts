@@ -1,5 +1,6 @@
 import MarkdownIt from 'markdown-it'
 import type { AppSettings, ParsedDocument } from '../app/types'
+import { getLottieMetadata } from '../parsers/lottie'
 import { sanitizeImportedHtml } from '../security/sanitize'
 import { escapeHtml } from '../utils/search'
 
@@ -39,13 +40,19 @@ export function updateSourceDocument(
     )
   }
 
-  if (document.kind === 'json') {
+  if (document.kind === 'json' || document.kind === 'lottie') {
     try {
       const parsed = JSON.parse(value) as unknown
+      const jsonAnimation = getLottieMetadata(parsed)
       next.jsonValue = parsed
-      next.jsonError = undefined
+      next.jsonAnimation = jsonAnimation
+      next.jsonError = document.kind === 'lottie' && !jsonAnimation
+        ? 'JSON 结构有效，但缺少 Lottie 动画所需字段。'
+        : undefined
       next.textContent = JSON.stringify(parsed, null, 2)
     } catch (error) {
+      next.jsonValue = undefined
+      next.jsonAnimation = undefined
       next.jsonError = error instanceof Error ? error.message : 'JSON 结构无效'
       next.textContent = value
     }
