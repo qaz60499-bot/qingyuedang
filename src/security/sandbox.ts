@@ -13,6 +13,7 @@ export function buildSandboxSrcDoc(html: string): string {
     td, th { border: 1px solid #d8e0ea; padding: 8px; vertical-align: top; }
     pre, code { white-space: pre-wrap; word-break: break-word; }
     a { color: #2563eb; }
+    h1, h2, h3 { scroll-margin-top: 18px; }
   </style>
 </head>
 <body>${html}</body>

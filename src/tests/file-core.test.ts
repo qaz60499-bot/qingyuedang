@@ -4,6 +4,8 @@ import { updateSourceDocument } from '../editors/documentEditing'
 import { sortTableRows } from '../editors/tableEditing'
 import { detectFileKind, formatBytes } from '../file-core/detect'
 import { getLottieMetadata } from '../parsers/lottie'
+import { parsePdf } from '../parsers/parsePdf'
+import { buildSandboxSrcDoc } from '../security/sandbox'
 import { findMatches } from '../utils/search'
 
 describe('file core', () => {
@@ -24,6 +26,37 @@ describe('file core', () => {
     expect(detectFileKind(file('legacy.xls', 'application/vnd.ms-excel'))).toBe('unknown')
     expect(detectFileKind(file('slides.pptx'))).toBe('unknown')
     expect(detectFileKind(file('brief.pdf', 'application/pdf'))).toBe('pdf')
+  })
+
+  it('keeps safe HTML previews script-free for outline access', () => {
+    const source = buildSandboxSrcDoc('<h1>Overview</h1>')
+    expect(source).toContain("default-src 'none'")
+    expect(source).not.toContain('<script')
+    expect(source).toContain('<h1>Overview</h1>')
+  })
+
+  it('creates a local-only PDF reading document', async () => {
+    const pdfFile = file('brief.pdf', 'application/pdf')
+    const document = await parsePdf(pdfFile, {
+      meta: {
+        id: 'pdf-test',
+        name: pdfFile.name,
+        kind: 'pdf',
+        size: pdfFile.size,
+        mime: pdfFile.type,
+        lastModified: 0,
+        fingerprint: 'pdf-test',
+        openedAt: 0,
+        warnings: [],
+      },
+      settings,
+      report: () => undefined,
+    })
+
+    expect(document.kind).toBe('pdf')
+    expect(document.viewMode).toBe('pdf')
+    expect(document.pdfObjectUrl).toMatch(/^blob:/)
+    URL.revokeObjectURL(document.pdfObjectUrl ?? '')
   })
 
   it('formats byte sizes for user-facing metadata', () => {

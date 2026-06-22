@@ -65,18 +65,30 @@ interface TableRowView {
   index: number
 }
 
+interface OutlineItem {
+  index: number
+  level: number
+  text: string
+}
+
 const activeTab = ref<TabKey>('files')
 const currentDocument = ref<ParsedDocument | null>(null)
+const htmlPreviewRef = ref<HTMLIFrameElement>()
 const recents = ref<RecentRecord[]>([])
 const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS })
 const isEditing = ref(false)
 const showExport = ref(false)
 const showDisplay = ref(false)
+const showOutline = ref(false)
 const htmlInteractivePreview = ref(false)
 const query = ref('')
+const filterColumn = ref<number | null>(null)
+const filterValue = ref('')
+const hideEmptyColumns = ref(false)
 const sortColumn = ref<number | null>(null)
 const sortDirection = ref<TableSortDirection>('asc')
 const readingProgressPercent = ref(0)
+const installPrompt = ref<BeforeInstallPromptEvent | null>(null)
 const busy = ref<BusyState | null>(null)
 const toast = ref('')
 const error = ref('')
@@ -97,9 +109,45 @@ const currentSheet = computed(() => {
   return doc?.sheets?.[doc.activeSheetIndex ?? 0]
 })
 
+const outlineItems = computed<OutlineItem[]>(() => {
+  const document = currentDocument.value
+  const html = document?.safeHtml
+  if (!html || !['preview', 'document'].includes(document.viewMode) || (document.kind === 'html' && htmlInteractivePreview.value)) {
+    return []
+  }
+
+  const parsed = new DOMParser().parseFromString(html, 'text/html')
+  return Array.from(parsed.querySelectorAll('h1, h2, h3'))
+    .map((heading, index) => ({
+      index,
+      level: Number(heading.tagName.slice(1)),
+      text: heading.textContent?.trim() ?? '',
+    }))
+    .filter((item) => item.text)
+})
+
+const shownColumnIndexes = computed(() => {
+  const sheet = currentSheet.value
+  if (!sheet) {
+    return []
+  }
+
+  const indexes = sheet.headers.map((_, index) => index)
+  if (!hideEmptyColumns.value) {
+    return indexes
+  }
+
+  const rows = filteredRows.value.length ? filteredRows.value.map((item) => item.row) : sheet.rows
+  const visible = indexes.filter((index) =>
+    rows.some((row) => row[index] !== null && String(row[index] ?? '').trim() !== ''),
+  )
+  return visible.length ? visible : indexes.slice(0, 1)
+})
+
 const filteredRows = computed<TableRowView[]>(() => {
   const sheet = currentSheet.value
   const normalizedQuery = query.value.trim().toLowerCase()
+  const normalizedFilter = filterValue.value.trim().toLowerCase()
 
   if (!sheet) {
     return []
@@ -108,11 +156,11 @@ const filteredRows = computed<TableRowView[]>(() => {
   return sheet.rows
     .map((row, index) => ({ row, index }))
     .filter(({ row }) => {
-      if (!normalizedQuery) {
-        return true
-      }
-
-      return row.join(' ').toLowerCase().includes(normalizedQuery)
+      const matchesGlobal = !normalizedQuery || row.join(' ').toLowerCase().includes(normalizedQuery)
+      const matchesColumn = !normalizedFilter || filterColumn.value === null
+        ? true
+        : String(row[filterColumn.value] ?? '').toLowerCase().includes(normalizedFilter)
+      return matchesGlobal && matchesColumn
     })
 })
 
@@ -124,6 +172,34 @@ const visibleRows = computed<TableRowView[]>(() => {
   return rows.slice(0, 250)
 })
 
+const filteredExportDocument = computed<ParsedDocument | undefined>(() => {
+  const document = currentDocument.value
+  const sheet = currentSheet.value
+  if (!document || !sheet) {
+    return undefined
+  }
+
+  const hasFiltering = Boolean(query.value.trim() || filterValue.value.trim() || hideEmptyColumns.value || sortColumn.value !== null)
+  if (!hasFiltering) {
+    return undefined
+  }
+
+  const rows = sortColumn.value === null
+    ? filteredRows.value
+    : sortTableRows(filteredRows.value, sortColumn.value, sortDirection.value)
+  const headers = shownColumnIndexes.value.map((index) => sheet.headers[index])
+  const exportedRows = rows.map(({ row }) => shownColumnIndexes.value.map((index) => row[index] ?? ''))
+  const exportedSheet = {
+    ...sheet,
+    headers,
+    rows: exportedRows,
+    rowCount: exportedRows.length,
+    colCount: headers.length,
+  }
+
+  return { ...document, sheets: [exportedSheet], activeSheetIndex: 0 }
+})
+
 const viewOptions = computed(() => currentDocument.value ? getViewOptions(currentDocument.value) : [])
 
 const recentPreview = computed(() => recents.value.slice(0, 5))
@@ -131,6 +207,9 @@ const recentPreview = computed(() => recents.value.slice(0, 5))
 onMounted(async () => {
   window.addEventListener('scroll', handleReaderScroll, { passive: true })
   window.addEventListener('pagehide', persistCurrentReadingProgress)
+  window.addEventListener('beforeinstallprompt', captureInstallPrompt)
+  window.addEventListener('appinstalled', handleAppInstalled)
+  registerFileLaunchHandler()
   settings.value = await loadSettings()
   applyTheme(settings.value)
   recents.value = await listRecents()
@@ -138,8 +217,11 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   persistCurrentReadingProgress()
+  releasePdfObjectUrl(currentDocument.value)
   window.removeEventListener('scroll', handleReaderScroll)
   window.removeEventListener('pagehide', persistCurrentReadingProgress)
+  window.removeEventListener('beforeinstallprompt', captureInstallPrompt)
+  window.removeEventListener('appinstalled', handleAppInstalled)
   window.clearTimeout(draftTimer)
   window.clearTimeout(readingProgressTimer)
 })
@@ -163,7 +245,9 @@ watch(
     window.clearTimeout(draftTimer)
     draftTimer = window.setTimeout(async () => {
       await saveRecent(document)
-      await saveDraft(document)
+      if (document.kind !== 'pdf') {
+        await saveDraft(document)
+      }
       recents.value = await listRecents()
     }, 700)
   },
@@ -172,12 +256,14 @@ watch(
 
 async function activateDocument(sourceDocument: ParsedDocument) {
   const progress = await getReadingProgress(sourceDocument.id)
+  releasePdfObjectUrl(currentDocument.value)
   const supportedModes = new Set(getViewOptions(sourceDocument).map((option) => option.value))
   const activeSheetIndex = progress?.activeSheetIndex !== undefined && sourceDocument.sheets?.[progress.activeSheetIndex]
     ? progress.activeSheetIndex
     : sourceDocument.activeSheetIndex
 
-  resetTableSort()
+  resetTableTools()
+  showOutline.value = false
   currentDocument.value = {
     ...sourceDocument,
     viewMode: progress && supportedModes.has(progress.viewMode)
@@ -204,21 +290,18 @@ async function handleFile(file: File) {
   showDisplay.value = false
   showExport.value = false
   htmlInteractivePreview.value = false
+  showOutline.value = false
   isEditing.value = false
 
   try {
     busy.value = { label: '读取文件', detail: file.name }
     const meta = await createFileMeta(file)
 
-    if (meta.kind === 'unknown' || meta.kind === 'pdf') {
-      throw new Error(
-        meta.kind === 'pdf'
-          ? 'PDF 阅读能力规划在后续版本，当前首发版本先覆盖 DOCX、XLSX、Markdown、HTML、CSV、JSON 和 TXT。'
-          : '暂不支持该格式。请使用 DOCX、XLSX、Markdown、HTML、CSV、JSON 或 TXT。',
-      )
+    if (meta.kind === 'unknown') {
+      throw new Error('暂不支持该格式。请使用 DOCX、XLSX、PDF、Markdown、HTML、CSV、JSON、Lottie 或 TXT。')
     }
 
-    const existingDraft = await getDraft(meta.id)
+    const existingDraft = meta.kind === 'pdf' ? undefined : await getDraft(meta.id)
     if (existingDraft) {
       await activateDocument(existingDraft.document)
       htmlInteractivePreview.value = false
@@ -250,7 +333,9 @@ async function openRecent(record: RecentRecord) {
   editSequence += 1
   const draft = await getDraft(record.id)
   if (!draft) {
-    error.value = '出于隐私设计，轻阅档不保存原文件内容。请重新选择本机文件打开。'
+    error.value = record.kind === 'pdf'
+      ? 'PDF 原文件不会写入本机草稿，请重新选择该 PDF 打开。'
+      : '出于隐私设计，轻阅档不保存原文件内容。请重新选择本机文件打开。'
     return
   }
 
@@ -272,6 +357,8 @@ async function removeRecord(id: string) {
   await removeLocalRecord(id)
   recents.value = await listRecents()
   if (currentDocument.value?.id === id) {
+    window.clearTimeout(draftTimer)
+    releasePdfObjectUrl(currentDocument.value)
     editSequence += 1
     currentDocument.value = null
   }
@@ -282,6 +369,8 @@ async function clearAllData() {
     return
   }
 
+  window.clearTimeout(draftTimer)
+  releasePdfObjectUrl(currentDocument.value)
   editSequence += 1
   await clearLocalData()
   recents.value = []
@@ -291,15 +380,17 @@ async function clearAllData() {
 
 function closeReader() {
   persistCurrentReadingProgress()
+  releasePdfObjectUrl(currentDocument.value)
   editSequence += 1
   currentDocument.value = null
   isEditing.value = false
   showExport.value = false
   showDisplay.value = false
   htmlInteractivePreview.value = false
+  showOutline.value = false
   query.value = ''
   readingProgressPercent.value = 0
-  resetTableSort()
+  resetTableTools()
   window.requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'auto' }))
 }
 
@@ -368,7 +459,7 @@ function selectSheet(index: number) {
   }
 
   currentDocument.value = switchSheet(currentDocument.value, index)
-  resetTableSort()
+  resetTableTools()
   persistCurrentReadingProgress()
 }
 
@@ -399,6 +490,34 @@ function toggleSortDirection() {
 function resetTableSort() {
   sortColumn.value = null
   sortDirection.value = 'asc'
+}
+
+function resetTableTools() {
+  resetTableSort()
+  filterColumn.value = null
+  filterValue.value = ''
+  hideEmptyColumns.value = false
+}
+
+function setFilterColumn(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  filterColumn.value = value === '' ? null : Number(value)
+  if (filterColumn.value === null) {
+    filterValue.value = ''
+  }
+}
+
+function clearTableFilters() {
+  query.value = ''
+  filterColumn.value = null
+  filterValue.value = ''
+  hideEmptyColumns.value = false
+  resetTableSort()
+}
+
+function tableCellHighlight(cell: TableCellValue, columnIndex: number): string {
+  const highlightQuery = query.value.trim() || (filterColumn.value === columnIndex ? filterValue.value.trim() : '')
+  return highlightText(String(cell ?? ''), highlightQuery)
 }
 
 function tableAriaSort(index: number): 'ascending' | 'descending' | 'none' {
@@ -448,12 +567,72 @@ function persistCurrentReadingProgress() {
   void saveReadingProgress(progress)
 }
 
+function scrollToOutlineItem(index: number) {
+  if (currentDocument.value?.kind === 'html') {
+    const headings = htmlPreviewRef.value?.contentDocument?.querySelectorAll<HTMLElement>('h1, h2, h3')
+    headings?.[index]?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  } else {
+    const headings = document.querySelectorAll<HTMLElement>('.rich-content h1, .rich-content h2, .rich-content h3')
+    headings[index]?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+  showOutline.value = false
+}
+
+function captureInstallPrompt(event: Event) {
+  event.preventDefault()
+  installPrompt.value = event as BeforeInstallPromptEvent
+}
+
+function handleAppInstalled() {
+  installPrompt.value = null
+  toast.value = '轻阅档已安装，可从系统文件管理器直接打开支持的文件。'
+}
+
+async function installApp() {
+  const prompt = installPrompt.value
+  if (!prompt) {
+    return
+  }
+
+  await prompt.prompt()
+  const choice = await prompt.userChoice
+  if (choice.outcome === 'dismissed') {
+    toast.value = '已取消安装，可稍后从浏览器菜单再次安装。'
+  }
+  installPrompt.value = null
+}
+
+function registerFileLaunchHandler() {
+  window.launchQueue?.setConsumer(async (params) => {
+    const handle = params.files?.[0]
+    if (!handle) {
+      return
+    }
+
+    try {
+      await handleFile(await handle.getFile())
+    } catch (exception) {
+      error.value = exception instanceof Error ? exception.message : '无法从系统打开该文件'
+    }
+  })
+}
+
+function releasePdfObjectUrl(documentValue: ParsedDocument | null) {
+  if (documentValue?.pdfObjectUrl) {
+    URL.revokeObjectURL(documentValue.pdfObjectUrl)
+  }
+}
+
 function copySearchPreview(preview: string) {
   void navigator.clipboard?.writeText(preview)
   toast.value = '已复制命中片段。'
 }
 
 function getViewOptions(document: ParsedDocument): Array<{ value: ReaderViewMode; label: string }> {
+  if (document.kind === 'pdf') {
+    return [{ value: 'pdf', label: 'PDF' }]
+  }
+
   if (document.kind === 'xlsx' || document.kind === 'csv') {
     return [
       { value: 'cards', label: '卡片' },
@@ -658,6 +837,15 @@ function formatKind(kind: string): string {
             <input v-model="settings.loadRemoteImages" type="checkbox" />
           </label>
 
+          <StatusNotice v-if="installPrompt">
+            安装为应用后，可从支持的手机或电脑文件管理器选择“用轻阅档打开”。
+          </StatusNotice>
+
+          <button v-if="installPrompt" class="primary-action full" type="button" @click="installApp">
+            <Download :size="19" aria-hidden="true" />
+            安装轻阅档
+          </button>
+
           <StatusNotice>
             文件内容、草稿、收藏和阅读位置仅保存在当前浏览器。Service Worker 只缓存应用静态资源，不默认缓存用户导入文件。
           </StatusNotice>
@@ -679,15 +867,49 @@ function formatKind(kind: string): string {
           <p>{{ currentDocument.meta.name }}</p>
           <small>{{ formatKind(currentDocument.kind) }} · {{ formatBytes(currentDocument.meta.size) }}</small>
         </div>
-        <button class="icon-button" type="button" aria-label="导出" @click="showExport = true">
-          <Download :size="20" aria-hidden="true" />
-        </button>
+        <div class="reader-header-actions">
+          <button
+            v-if="outlineItems.length"
+            class="icon-button"
+            type="button"
+            :class="{ active: showOutline }"
+            aria-label="打开文档目录"
+            :aria-expanded="showOutline"
+            @click="showOutline = !showOutline"
+          >
+            <BookOpen :size="20" aria-hidden="true" />
+          </button>
+          <button v-if="currentDocument.kind !== 'pdf'" class="icon-button" type="button" aria-label="导出" @click="showExport = true">
+            <Download :size="20" aria-hidden="true" />
+          </button>
+        </div>
         <div class="reading-progress" aria-hidden="true">
           <span :style="{ width: `${readingProgressPercent}%` }" />
         </div>
       </header>
 
       <section class="reader-body" :style="{ '--reader-scale': settings.fontScale }">
+        <aside v-if="showOutline && outlineItems.length" class="outline-panel" aria-label="文档目录">
+          <header>
+            <div>
+              <p class="eyebrow">目录</p>
+              <h2>快速跳转</h2>
+            </div>
+            <button class="text-button" type="button" @click="showOutline = false">收起</button>
+          </header>
+          <nav>
+            <button
+              v-for="item in outlineItems"
+              :key="`${item.index}-${item.text}`"
+              type="button"
+              :style="{ '--outline-level': item.level }"
+              @click="scrollToOutlineItem(item.index)"
+            >
+              {{ item.text }}
+            </button>
+          </nav>
+        </aside>
+
         <div v-if="currentDocument.warnings.length" class="warning-stack">
           <StatusNotice
             v-for="warning in currentDocument.warnings.slice(0, 3)"
@@ -725,28 +947,63 @@ function formatKind(kind: string): string {
         <section v-if="currentSheet" class="table-tools" aria-label="表格工具">
           <div class="table-summary">
             <strong>{{ filteredRows.length }}</strong>
-            <span>{{ query ? `条匹配，共 ${currentSheet.rows.length} 行` : `行数据 · ${currentSheet.headers.length} 列` }}</span>
+            <span>条结果 · {{ shownColumnIndexes.length }} 列，共 {{ currentSheet.rows.length }} 行</span>
           </div>
-          <label class="table-sort-field">
-            <span>排序</span>
-            <select :value="sortColumn ?? ''" @change="setSortColumn">
-              <option value="">原始顺序</option>
-              <option v-for="(header, index) in currentSheet.headers" :key="`${index}-${header}`" :value="index">
-                {{ header }}
-              </option>
-            </select>
-          </label>
-          <button
-            class="sort-direction-button"
-            type="button"
-            :disabled="sortColumn === null"
-            :aria-label="sortDirection === 'asc' ? '切换为降序' : '切换为升序'"
-            @click="toggleSortDirection"
-          >
-            <ArrowUp v-if="sortDirection === 'asc'" :size="17" aria-hidden="true" />
-            <ArrowDown v-else :size="17" aria-hidden="true" />
-            {{ sortDirection === 'asc' ? '升序' : '降序' }}
-          </button>
+
+          <div class="table-tool-grid">
+            <label class="table-control">
+              <span>筛选列</span>
+              <select :value="filterColumn ?? ''" @change="setFilterColumn">
+                <option value="">全部列</option>
+                <option v-for="(header, index) in currentSheet.headers" :key="`filter-${index}-${header}`" :value="index">
+                  {{ header }}
+                </option>
+              </select>
+            </label>
+
+            <label class="table-control table-filter-input">
+              <span>包含内容</span>
+              <input v-model="filterValue" type="search" :disabled="filterColumn === null" placeholder="输入筛选文字" />
+            </label>
+
+            <label class="table-control">
+              <span>排序列</span>
+              <select :value="sortColumn ?? ''" @change="setSortColumn">
+                <option value="">原始顺序</option>
+                <option v-for="(header, index) in currentSheet.headers" :key="`sort-${index}-${header}`" :value="index">
+                  {{ header }}
+                </option>
+              </select>
+            </label>
+
+            <button
+              class="sort-direction-button"
+              type="button"
+              :disabled="sortColumn === null"
+              :aria-label="sortDirection === 'asc' ? '切换为降序' : '切换为升序'"
+              @click="toggleSortDirection"
+            >
+              <ArrowUp v-if="sortDirection === 'asc'" :size="17" aria-hidden="true" />
+              <ArrowDown v-else :size="17" aria-hidden="true" />
+              {{ sortDirection === 'asc' ? '升序' : '降序' }}
+            </button>
+          </div>
+
+          <div class="table-tool-footer">
+            <label class="inline-check">
+              <input v-model="hideEmptyColumns" type="checkbox" />
+              隐藏空列
+            </label>
+            <span class="table-auto-width">列宽已按内容自动适配</span>
+            <button
+              v-if="query || filterValue || hideEmptyColumns || sortColumn !== null"
+              class="text-button compact-button"
+              type="button"
+              @click="clearTableFilters"
+            >
+              重置
+            </button>
+          </div>
         </section>
 
         <article class="reader-surface" :class="[`kind-${currentDocument.kind}`, `mode-${currentDocument.viewMode}`, settings.tableDensity]">
@@ -769,15 +1026,15 @@ function formatKind(kind: string): string {
               <article v-for="{ row, index } in visibleRows" :key="index" class="data-card">
                 <h3>{{ String(row[0] || `第 ${index + 1} 行`) }}</h3>
                 <dl>
-                  <template v-for="(header, colIndex) in currentSheet.headers" :key="header + colIndex">
-                    <dt>{{ header }}</dt>
+                  <template v-for="colIndex in shownColumnIndexes" :key="`${colIndex}-${currentSheet.headers[colIndex]}`">
+                    <dt>{{ currentSheet.headers[colIndex] }}</dt>
                     <dd>
                       <input
                         v-if="isEditing"
                         :value="String(row[colIndex] ?? '')"
                         @input="updateCell(index, colIndex, ($event.target as HTMLInputElement).value)"
                       />
-                      <span v-else>{{ row[colIndex] }}</span>
+                      <span v-else v-html="tableCellHighlight(row[colIndex], colIndex)" />
                     </dd>
                   </template>
                 </dl>
@@ -791,12 +1048,12 @@ function formatKind(kind: string): string {
                 <thead>
                   <tr>
                     <th
-                      v-for="(header, colIndex) in currentSheet.headers"
-                      :key="`${colIndex}-${header}`"
+                      v-for="colIndex in shownColumnIndexes"
+                      :key="`${colIndex}-${currentSheet.headers[colIndex]}`"
                       :aria-sort="tableAriaSort(colIndex)"
                     >
                       <button class="table-sort-button" type="button" @click="toggleSortColumn(colIndex)">
-                        <span>{{ header }}</span>
+                        <span>{{ currentSheet.headers[colIndex] }}</span>
                         <ArrowUp v-if="sortColumn === colIndex && sortDirection === 'asc'" :size="15" aria-hidden="true" />
                         <ArrowDown v-else-if="sortColumn === colIndex" :size="15" aria-hidden="true" />
                         <ArrowUpDown v-else :size="15" aria-hidden="true" />
@@ -806,13 +1063,13 @@ function formatKind(kind: string): string {
                 </thead>
                 <tbody>
                   <tr v-for="{ row, index } in visibleRows" :key="index">
-                    <td v-for="(cell, colIndex) in row" :key="colIndex">
+                    <td v-for="colIndex in shownColumnIndexes" :key="colIndex">
                       <input
                         v-if="isEditing"
-                        :value="String(cell ?? '')"
+                        :value="String(row[colIndex] ?? '')"
                         @input="updateCell(index, colIndex, ($event.target as HTMLInputElement).value)"
                       />
-                      <span v-else>{{ cell }}</span>
+                      <span v-else v-html="tableCellHighlight(row[colIndex], colIndex)" />
                     </td>
                   </tr>
                 </tbody>
@@ -821,6 +1078,24 @@ function formatKind(kind: string): string {
             <p v-if="visibleRows.length < filteredRows.length" class="table-note">
               当前仅渲染前 250 条匹配结果以保持手机流畅，可继续缩小搜索范围。
             </p>
+          </template>
+
+          <template v-else-if="currentDocument.kind === 'pdf' && currentDocument.pdfObjectUrl">
+            <section class="pdf-reader" aria-label="PDF 本地阅读器">
+              <div class="pdf-reader-head">
+                <StatusNotice>
+                  PDF 正在使用浏览器内置阅读器本地打开。可使用阅读器自带的页码、缩放、下载和搜索功能。
+                </StatusNotice>
+                <a class="text-button" :href="currentDocument.pdfObjectUrl" target="_blank" rel="noopener">
+                  在新窗口打开
+                </a>
+              </div>
+              <iframe
+                class="pdf-frame"
+                title="PDF 阅读"
+                :src="`${currentDocument.pdfObjectUrl}#toolbar=1&navpanes=0&view=FitH`"
+              />
+            </section>
           </template>
 
           <template v-else-if="(currentDocument.kind === 'json' || currentDocument.kind === 'lottie') && currentDocument.viewMode === 'tree' && currentDocument.jsonValue !== undefined">
@@ -837,7 +1112,7 @@ function formatKind(kind: string): string {
                 {{
                   htmlInteractivePreview
                     ? '已开启本次交互预览：脚本在 sandbox 中运行，网络请求、表单和父页面访问仍被限制。'
-                    : '当前是安全预览：脚本已禁用。若这是小游戏或交互页面，可仅本次开启交互预览。'
+                    : '当前是安全预览：导入内容中的脚本已禁用。若这是小游戏或交互页面，可仅本次开启交互预览。'
                 }}
               </StatusNotice>
               <button
@@ -849,9 +1124,10 @@ function formatKind(kind: string): string {
               </button>
             </div>
             <iframe
+              ref="htmlPreviewRef"
               class="html-preview"
               :title="htmlInteractivePreview ? 'HTML 交互预览' : 'HTML 安全预览'"
-              :sandbox="htmlInteractivePreview ? 'allow-scripts' : ''"
+              :sandbox="htmlInteractivePreview ? 'allow-scripts' : 'allow-same-origin'"
               :srcdoc="htmlInteractivePreview ? buildInteractiveSandboxSrcDoc(currentDocument.rawText) : buildSandboxSrcDoc(currentDocument.safeHtml ?? '')"
             />
           </template>
@@ -881,21 +1157,25 @@ function formatKind(kind: string): string {
         </label>
       </section>
 
-      <footer class="reader-toolbar">
-        <label class="toolbar-search">
+      <footer class="reader-toolbar" :class="{ 'pdf-toolbar': currentDocument.kind === 'pdf' }">
+        <label v-if="currentDocument.kind !== 'pdf'" class="toolbar-search">
           <Search :size="18" aria-hidden="true" />
           <input v-model="query" type="search" placeholder="搜索内容" />
         </label>
+        <div v-else class="toolbar-search pdf-toolbar-note">
+          <Search :size="18" aria-hidden="true" />
+          使用 PDF 阅读器内的搜索
+        </div>
         <button type="button" @click="showDisplay = !showDisplay">
           <SlidersHorizontal :size="19" aria-hidden="true" />
           显示
         </button>
-        <button type="button" :class="{ active: isEditing }" @click="toggleEditing">
+        <button v-if="currentDocument.kind !== 'pdf'" type="button" :class="{ active: isEditing }" @click="toggleEditing">
           <Save v-if="isEditing" :size="19" aria-hidden="true" />
           <SquarePen v-else :size="19" aria-hidden="true" />
           {{ isEditing ? '完成' : '编辑' }}
         </button>
-        <button type="button" @click="showExport = true">
+        <button v-if="currentDocument.kind !== 'pdf'" type="button" @click="showExport = true">
           <Download :size="19" aria-hidden="true" />
           导出
         </button>
@@ -904,6 +1184,8 @@ function formatKind(kind: string): string {
       <ExportPanel
         v-if="showExport"
         :document="currentDocument"
+        :filtered-document="filteredExportDocument"
+        :filtered-row-count="filteredRows.length"
         @close="showExport = false"
         @done="(message) => { toast = message; showExport = false }"
         @error="(message) => { error = message }"

@@ -19,6 +19,12 @@ export const SUPPORTED_FORMATS: Array<{
     description: '表格/卡片模式、单元格轻编辑、XLSX/CSV 导出',
   },
   {
+    kind: 'pdf',
+    label: 'PDF',
+    extensions: ['.pdf'],
+    description: '浏览器内置阅读、缩放、页码与搜索',
+  },
+  {
     kind: 'md',
     label: 'Markdown',
     extensions: ['.md', '.markdown'],

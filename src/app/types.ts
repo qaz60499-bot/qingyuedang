@@ -8,6 +8,7 @@ export type ReaderViewMode =
   | 'cards'
   | 'tree'
   | 'animation'
+  | 'pdf'
   | 'text'
 
 export type ThemeMode = 'system' | 'light' | 'dark'
@@ -51,6 +52,7 @@ export interface ParsedDocument {
   activeSheetIndex?: number
   jsonValue?: unknown
   jsonError?: string
+  pdfObjectUrl?: string
   jsonAnimation?: {
     type: 'lottie'
     name: string

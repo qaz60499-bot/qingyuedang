@@ -7,6 +7,8 @@ import StatusNotice from './StatusNotice.vue'
 
 const props = defineProps<{
   document: ParsedDocument
+  filteredDocument?: ParsedDocument
+  filteredRowCount?: number
 }>()
 
 const emit = defineEmits<{
@@ -15,7 +17,11 @@ const emit = defineEmits<{
   error: [message: string]
 }>()
 
-const options = computed(() => getExportOptions(props.document))
+const useFiltered = ref(Boolean(props.filteredDocument))
+const activeDocument = computed(() => useFiltered.value && props.filteredDocument
+  ? props.filteredDocument
+  : props.document)
+const options = computed(() => getExportOptions(activeDocument.value))
 const selected = ref(options.value[0]?.id ?? 'txt')
 const exporting = ref(false)
 
@@ -28,8 +34,8 @@ async function runExport() {
   exporting.value = true
   try {
     const { exportDocument } = await import('../exporters/exportDocument')
-    await exportDocument(props.document, option)
-    emit('done', '已生成导出副本，原文件不会被覆盖。')
+    await exportDocument(activeDocument.value, option)
+    emit('done', useFiltered.value ? '已导出当前筛选结果，原文件不会被覆盖。' : '已生成导出副本，原文件不会被覆盖。')
   } catch (error) {
     emit('error', error instanceof Error ? error.message : '导出失败')
   } finally {
@@ -50,6 +56,14 @@ async function runExport() {
           <X :size="20" aria-hidden="true" />
         </button>
       </header>
+
+      <label v-if="filteredDocument" class="export-filter-toggle">
+        <input v-model="useFiltered" type="checkbox" />
+        <span>
+          <strong>仅导出当前筛选结果</strong>
+          <small>{{ filteredRowCount ?? 0 }} 行，按当前排序与可见列导出</small>
+        </span>
+      </label>
 
       <div class="export-options">
         <label v-for="option in options" :key="option.id" class="export-option">

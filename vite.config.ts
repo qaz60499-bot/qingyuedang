@@ -13,12 +13,29 @@ export default defineConfig({
         name: '轻阅档',
         short_name: '轻阅档',
         description: '手机端多格式文件阅读与轻编辑工具，文件默认只在浏览器本地处理。',
-        theme_color: '#2563eb',
-        background_color: '#f4f7fb',
+        lang: 'zh-CN',
+        theme_color: '#315f68',
+        background_color: '#f3f5f2',
         display: 'standalone',
         orientation: 'portrait',
         start_url: '/',
         scope: '/',
+        file_handlers: [
+          {
+            action: '/?open-file=1',
+            accept: {
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'],
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'],
+              'application/pdf': ['.pdf'],
+              'text/markdown': ['.md', '.markdown'],
+              'text/html': ['.html', '.htm'],
+              'text/csv': ['.csv'],
+              'application/json': ['.json'],
+              'text/plain': ['.txt', '.log'],
+              'application/zip': ['.lottie'],
+            },
+          },
+        ],
         icons: [
           {
             src: '/pwa.svg',

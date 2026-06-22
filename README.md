@@ -7,22 +7,25 @@
 - Vue 3 + Vite + TypeScript + PWA
 - 静态部署到 Cloudflare Pages，不使用 Cloudflare Workers、数据库或后端 API
 - 解析库通过 npm 打包，不使用运行时 CDN
-- IndexedDB 保存最近记录、草稿和设置；不把用户文件上传到网络
+- IndexedDB 保存最近记录、草稿、收藏、阅读位置和设置；不把用户文件上传到网络
 - Service Worker 只缓存应用静态资源，不默认缓存导入文件
+- 安装为受支持的 PWA 后，可从系统文件管理器选择“用轻阅档打开”
 
 ## 支持格式
 
 | 格式 | 阅读 | 轻编辑 | 导出 |
 | --- | --- | --- | --- |
 | DOCX | 连续阅读、标题/段落/基础表格 | 基础文字 | DOCX、HTML、TXT |
-| XLSX | 工作表、表格/卡片、列排序 | 单元格 | XLSX、CSV |
+| XLSX | 工作表、表格/卡片、筛选、排序、空列隐藏 | 单元格 | XLSX、CSV、筛选结果 |
+| PDF | 浏览器内置连续阅读、缩放、页码、搜索 | 不支持 | 原文件在新窗口打开 |
 | Markdown | 渲染预览/源码 | 源码 | MD、HTML、TXT |
 | HTML | 清理后 sandbox 预览/源码/文本 | 源码 | HTML、清理 HTML、TXT |
-| CSV | 表格/卡片 | 单元格 | CSV、XLSX |
+| CSV | 表格/卡片、筛选、排序、空列隐藏 | 单元格 | CSV、XLSX、筛选结果 |
 | JSON | 折叠树/源码 | 源码并校验 | JSON、TXT |
+| Lottie | 动画预览、树、源码 | JSON 源码 | JSON、TXT |
 | TXT | 纯净阅读 | 全文 | TXT |
 
-PDF、PPTX、EPUB、ZIP 等格式留作后续版本。
+PPTX、EPUB、普通 ZIP 等格式留作后续版本。DOCX 与 Markdown 阅读视图支持自动目录跳转。
 
 ## 本地开发
 
@@ -62,6 +65,8 @@ npm run build
 
 - DOCX 导出会重新生成基础文字文档，不承诺复杂排版完全保留
 - XLSX 复杂公式、宏、图表和数据透视表不做完整重算或编辑
+- PDF 使用浏览器内置阅读器，页码、搜索和缩放体验取决于浏览器；PDF 原文件不会写入草稿
+- 系统“用轻阅档打开”依赖浏览器对 PWA File Handling API 的支持
 - 大表格首屏最多渲染 250 行，解析层限制行列以保护手机性能
 - 重新打开最近记录需要有本机草稿；出于隐私，不保存原始文件二进制
 - 旧版 `.xls` 暂不支持，请先另存为 `.xlsx`

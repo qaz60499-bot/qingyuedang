@@ -44,10 +44,12 @@ export async function parseFile(file: File, context: ParseContext): Promise<Pars
       const { parseText } = await import('./parseText')
       return parseText(file, context)
     }
-    case 'pdf':
-      throw new Error('PDF 第一版仅规划为后续阅读能力，当前版本暂不解析 PDF。')
+    case 'pdf': {
+      const { parsePdf } = await import('./parsePdf')
+      return parsePdf(file, context)
+    }
     default:
-      throw new Error('暂不支持该格式。支持 DOCX、XLSX、Markdown、HTML、CSV、JSON 和 TXT。')
+      throw new Error('暂不支持该格式。支持 DOCX、XLSX、PDF、Markdown、HTML、CSV、JSON、Lottie 和 TXT。')
   }
 }
 
