@@ -43,6 +43,12 @@ export const SUPPORTED_FORMATS: Array<{
     description: '折叠树、格式化源码、结构校验',
   },
   {
+    kind: 'lottie',
+    label: 'Lottie',
+    extensions: ['.lottie'],
+    description: 'dotLottie animation preview and JSON export',
+  },
+  {
     kind: 'txt',
     label: 'TXT',
     extensions: ['.txt', '.log'],

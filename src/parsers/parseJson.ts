@@ -1,6 +1,7 @@
-import type { ParsedDocument } from '../app/types'
 import { FILE_LIMITS } from '../app/constants'
+import type { ParsedDocument } from '../app/types'
 import { createBaseDocument, readFileText, type ParseContext } from './index'
+import { getLottieMetadata } from './lottie'
 
 export async function parseJson(file: File, context: ParseContext): Promise<ParsedDocument> {
   const text = await readFileText(file)
@@ -10,17 +11,19 @@ export async function parseJson(file: File, context: ParseContext): Promise<Pars
     const value = JSON.parse(text) as unknown
     const formatted = JSON.stringify(value, null, 2)
     const nodeCount = countNodes(value)
+    const jsonAnimation = getLottieMetadata(value)
     const warnings = nodeCount > FILE_LIMITS.maxJsonTreeNodes
       ? [`JSON 节点超过 ${FILE_LIMITS.maxJsonTreeNodes} 个，树状视图会限制默认展开。`]
       : []
 
     return createBaseDocument(context, {
       title: file.name,
-      viewMode: 'tree',
+      viewMode: jsonAnimation ? 'animation' : 'tree',
       textContent: formatted,
       rawText: formatted,
       editableText: formatted,
       jsonValue: value,
+      jsonAnimation,
       warnings,
     })
   } catch (error) {

@@ -17,6 +17,10 @@ export function detectFileKind(file: File): FileKind {
   const name = file.name.toLowerCase()
   const byMime = MIME_KIND[file.type]
 
+  if (name.endsWith('.lottie')) {
+    return 'lottie'
+  }
+
   if (byMime) {
     return byMime
   }

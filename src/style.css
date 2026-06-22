@@ -810,6 +810,77 @@ td input,
   word-break: break-word;
 }
 
+.lottie-preview {
+  display: grid;
+  gap: 14px;
+}
+
+.lottie-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lottie-head small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+}
+
+.lottie-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.lottie-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: min(62svh, 620px);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background:
+    linear-gradient(45deg, color-mix(in srgb, var(--surface-2), transparent 35%) 25%, transparent 25%),
+    linear-gradient(-45deg, color-mix(in srgb, var(--surface-2), transparent 35%) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, color-mix(in srgb, var(--surface-2), transparent 35%) 75%),
+    linear-gradient(-45deg, transparent 75%, color-mix(in srgb, var(--surface-2), transparent 35%) 75%),
+    var(--surface);
+  background-position:
+    0 0,
+    0 10px,
+    10px -10px,
+    -10px 0;
+  background-size: 20px 20px;
+}
+
+.lottie-canvas {
+  width: 100%;
+  max-width: 760px;
+  height: min(58svh, 560px);
+}
+
+.lottie-canvas svg {
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.lottie-state {
+  position: absolute;
+  inset: auto 16px 16px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  color: var(--muted);
+  background: color-mix(in srgb, var(--surface), transparent 12%);
+}
+
+.lottie-state.error {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
 .json-node {
   margin-left: calc(var(--depth) * 12px);
 }

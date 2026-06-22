@@ -36,6 +36,10 @@ export async function parseFile(file: File, context: ParseContext): Promise<Pars
       const { parseJson } = await import('./parseJson')
       return parseJson(file, context)
     }
+    case 'lottie': {
+      const { parseLottie } = await import('./parseLottie')
+      return parseLottie(file, context)
+    }
     case 'txt': {
       const { parseText } = await import('./parseText')
       return parseText(file, context)

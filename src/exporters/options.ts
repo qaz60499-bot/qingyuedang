@@ -57,6 +57,17 @@ export function getExportOptions(document: ParsedDocument): ExportOption[] {
         { id: 'json', label: 'JSON', extension: 'json', mime: 'application/json;charset=utf-8' },
         { id: 'txt', label: '纯文本', extension: 'txt', mime: 'text/plain;charset=utf-8' },
       ]
+    case 'lottie':
+      return [
+        {
+          id: 'json',
+          label: 'Lottie JSON',
+          extension: 'json',
+          mime: 'application/json;charset=utf-8',
+          warning: '导出动画 JSON，不重新打包为 .lottie。',
+        },
+        { id: 'txt', label: 'Plain text', extension: 'txt', mime: 'text/plain;charset=utf-8' },
+      ]
     case 'txt':
     default:
       return [{ id: 'txt', label: '纯文本', extension: 'txt', mime: 'text/plain;charset=utf-8' }]

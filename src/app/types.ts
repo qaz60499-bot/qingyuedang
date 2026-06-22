@@ -1,4 +1,4 @@
-export type FileKind = 'docx' | 'xlsx' | 'md' | 'html' | 'txt' | 'csv' | 'json' | 'pdf' | 'unknown'
+export type FileKind = 'docx' | 'xlsx' | 'md' | 'html' | 'txt' | 'csv' | 'json' | 'lottie' | 'pdf' | 'unknown'
 
 export type ReaderViewMode =
   | 'document'
@@ -7,6 +7,7 @@ export type ReaderViewMode =
   | 'table'
   | 'cards'
   | 'tree'
+  | 'animation'
   | 'text'
 
 export type ThemeMode = 'system' | 'light' | 'dark'
@@ -50,6 +51,15 @@ export interface ParsedDocument {
   activeSheetIndex?: number
   jsonValue?: unknown
   jsonError?: string
+  jsonAnimation?: {
+    type: 'lottie'
+    name: string
+    width: number
+    height: number
+    frameRate: number
+    inPoint: number
+    outPoint: number
+  }
   warnings: string[]
 }
 

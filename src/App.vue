@@ -22,6 +22,7 @@ import type { AppSettings, ParsedDocument, ReaderViewMode, RecentRecord, TableCe
 import ExportPanel from './components/ExportPanel.vue'
 import FileDropZone from './components/FileDropZone.vue'
 import JsonTree from './components/JsonTree.vue'
+import LottiePreview from './components/LottiePreview.vue'
 import SegmentedControl from './components/SegmentedControl.vue'
 import StatusNotice from './components/StatusNotice.vue'
 import {
@@ -131,8 +132,9 @@ const viewOptions = computed(() => {
     ]
   }
 
-  if (doc.kind === 'json') {
+  if (doc.kind === 'json' || doc.kind === 'lottie') {
     return [
+      ...(doc.jsonAnimation ? [{ value: 'animation', label: '动画' }] : []),
       { value: 'tree', label: '树' },
       { value: 'source', label: '源码' },
     ]
@@ -297,7 +299,7 @@ function toggleEditing() {
 
   isEditing.value = !isEditing.value
 
-  if (isEditing.value && ['md', 'html', 'json', 'docx', 'txt'].includes(currentDocument.value.kind)) {
+  if (isEditing.value && ['md', 'html', 'json', 'lottie', 'docx', 'txt'].includes(currentDocument.value.kind)) {
     setViewMode(currentDocument.value.kind === 'txt' ? 'text' : 'source')
   }
 
@@ -557,7 +559,7 @@ function formatKind(kind: string): string {
         </div>
 
         <article class="reader-surface" :class="[`kind-${currentDocument.kind}`, `mode-${currentDocument.viewMode}`, settings.tableDensity]">
-          <template v-if="isEditing && ['txt', 'md', 'html', 'json', 'docx'].includes(currentDocument.kind)">
+          <template v-if="isEditing && ['txt', 'md', 'html', 'json', 'lottie', 'docx'].includes(currentDocument.kind)">
             <label class="editor-label" for="source-editor">源码或文字编辑</label>
             <textarea
               id="source-editor"
@@ -619,8 +621,12 @@ function formatKind(kind: string): string {
             </p>
           </template>
 
-          <template v-else-if="currentDocument.kind === 'json' && currentDocument.viewMode === 'tree' && currentDocument.jsonValue !== undefined">
+          <template v-else-if="(currentDocument.kind === 'json' || currentDocument.kind === 'lottie') && currentDocument.viewMode === 'tree' && currentDocument.jsonValue !== undefined">
             <JsonTree name="root" :value="currentDocument.jsonValue" />
+          </template>
+
+          <template v-else-if="(currentDocument.kind === 'json' || currentDocument.kind === 'lottie') && currentDocument.viewMode === 'animation' && currentDocument.jsonAnimation">
+            <LottiePreview :document="currentDocument" />
           </template>
 
           <template v-else-if="currentDocument.viewMode === 'preview' && currentDocument.kind === 'html'">
