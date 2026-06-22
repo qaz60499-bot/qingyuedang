@@ -1,0 +1,716 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import {
+  ArrowLeft,
+  BookOpen,
+  Download,
+  Eye,
+  FileText,
+  History,
+  House,
+  LoaderCircle,
+  Save,
+  Search,
+  Settings,
+  ShieldCheck,
+  SlidersHorizontal,
+  SquarePen,
+  Trash2,
+} from '@lucide/vue'
+import { DEFAULT_SETTINGS } from './app/constants'
+import type { AppSettings, ParsedDocument, ReaderViewMode, RecentRecord, TableCellValue } from './app/types'
+import ExportPanel from './components/ExportPanel.vue'
+import FileDropZone from './components/FileDropZone.vue'
+import JsonTree from './components/JsonTree.vue'
+import SegmentedControl from './components/SegmentedControl.vue'
+import StatusNotice from './components/StatusNotice.vue'
+import {
+  switchSheet,
+  updateTableCell,
+} from './editors/tableEditing'
+import { createFileMeta, formatBytes } from './file-core/detect'
+import { parseFile } from './parsers'
+import { buildSandboxSrcDoc } from './security/sandbox'
+import {
+  clearLocalData,
+  getDraft,
+  listRecents,
+  loadSettings,
+  removeLocalRecord,
+  saveDraft,
+  saveRecent,
+  saveSettings,
+} from './storage/db'
+import { findMatches, highlightText } from './utils/search'
+
+type TabKey = 'files' | 'recent' | 'settings'
+
+interface BusyState {
+  label: string
+  detail: string
+}
+
+interface TableRowView {
+  row: TableCellValue[]
+  index: number
+}
+
+const activeTab = ref<TabKey>('files')
+const currentDocument = ref<ParsedDocument | null>(null)
+const recents = ref<RecentRecord[]>([])
+const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS })
+const isEditing = ref(false)
+const showExport = ref(false)
+const showDisplay = ref(false)
+const query = ref('')
+const busy = ref<BusyState | null>(null)
+const toast = ref('')
+const error = ref('')
+let draftTimer: number | undefined
+let editSequence = 0
+
+const searchMatches = computed(() => {
+  if (!currentDocument.value) {
+    return []
+  }
+
+  return findMatches(currentDocument.value.textContent, query.value)
+})
+
+const currentSheet = computed(() => {
+  const doc = currentDocument.value
+  return doc?.sheets?.[doc.activeSheetIndex ?? 0]
+})
+
+const visibleRows = computed<TableRowView[]>(() => {
+  const sheet = currentSheet.value
+  const normalizedQuery = query.value.trim().toLowerCase()
+
+  if (!sheet) {
+    return []
+  }
+
+  return sheet.rows
+    .map((row, index) => ({ row, index }))
+    .filter(({ row }) => {
+      if (!normalizedQuery) {
+        return true
+      }
+
+      return row.join(' ').toLowerCase().includes(normalizedQuery)
+    })
+    .slice(0, 250)
+})
+
+const viewOptions = computed(() => {
+  const doc = currentDocument.value
+  if (!doc) {
+    return []
+  }
+
+  if (doc.kind === 'xlsx' || doc.kind === 'csv') {
+    return [
+      { value: 'cards', label: '卡片' },
+      { value: 'table', label: '表格' },
+    ]
+  }
+
+  if (doc.kind === 'md') {
+    return [
+      { value: 'preview', label: '预览' },
+      { value: 'source', label: '源码' },
+    ]
+  }
+
+  if (doc.kind === 'html') {
+    return [
+      { value: 'preview', label: '预览' },
+      { value: 'source', label: '源码' },
+      { value: 'text', label: '文本' },
+    ]
+  }
+
+  if (doc.kind === 'json') {
+    return [
+      { value: 'tree', label: '树' },
+      { value: 'source', label: '源码' },
+    ]
+  }
+
+  if (doc.kind === 'docx') {
+    return [
+      { value: 'document', label: '阅读' },
+      { value: 'source', label: '文字' },
+    ]
+  }
+
+  return [
+    { value: 'text', label: '阅读' },
+    { value: 'source', label: '编辑' },
+  ]
+})
+
+const recentPreview = computed(() => recents.value.slice(0, 5))
+
+onMounted(async () => {
+  settings.value = await loadSettings()
+  applyTheme(settings.value)
+  recents.value = await listRecents()
+})
+
+watch(
+  settings,
+  (value) => {
+    applyTheme(value)
+    void saveSettings(value)
+  },
+  { deep: true },
+)
+
+watch(
+  currentDocument,
+  (document) => {
+    if (!document) {
+      return
+    }
+
+    window.clearTimeout(draftTimer)
+    draftTimer = window.setTimeout(async () => {
+      await saveDraft(document)
+      await saveRecent(document)
+      recents.value = await listRecents()
+    }, 700)
+  },
+  { deep: true },
+)
+
+async function handleFile(file: File) {
+  error.value = ''
+  toast.value = ''
+  query.value = ''
+  showDisplay.value = false
+  showExport.value = false
+  isEditing.value = false
+
+  try {
+    busy.value = { label: '读取文件', detail: file.name }
+    const meta = await createFileMeta(file)
+
+    if (meta.kind === 'unknown' || meta.kind === 'pdf') {
+      throw new Error(
+        meta.kind === 'pdf'
+          ? 'PDF 阅读能力规划在后续版本，当前首发版本先覆盖 DOCX、XLSX、Markdown、HTML、CSV、JSON 和 TXT。'
+          : '暂不支持该格式。请使用 DOCX、XLSX、Markdown、HTML、CSV、JSON 或 TXT。',
+      )
+    }
+
+    const existingDraft = await getDraft(meta.id)
+    if (existingDraft) {
+      currentDocument.value = existingDraft.document
+      toast.value = '已恢复此文件的本机草稿。'
+      busy.value = null
+      activeTab.value = 'files'
+      return
+    }
+
+    const parsed = await parseFile(file, {
+      meta,
+      settings: settings.value,
+      report: (_stage, message) => {
+        busy.value = { label: message, detail: file.name }
+      },
+    })
+
+    currentDocument.value = parsed
+    await saveRecent(parsed)
+    recents.value = await listRecents()
+    activeTab.value = 'files'
+  } catch (exception) {
+    error.value = exception instanceof Error ? exception.message : '打开文件失败'
+  } finally {
+    busy.value = null
+  }
+}
+
+async function openRecent(record: RecentRecord) {
+  const draft = await getDraft(record.id)
+  if (!draft) {
+    error.value = '出于隐私设计，轻阅档不保存原文件内容。请重新选择本机文件打开。'
+    return
+  }
+
+  currentDocument.value = draft.document
+  query.value = ''
+  isEditing.value = false
+  activeTab.value = 'files'
+  toast.value = '已打开本机草稿。'
+}
+
+async function removeRecord(id: string) {
+  await removeLocalRecord(id)
+  recents.value = await listRecents()
+  if (currentDocument.value?.id === id) {
+    currentDocument.value = null
+  }
+}
+
+async function clearAllData() {
+  if (!window.confirm('清除最近记录和全部草稿？此操作不会删除你的原文件。')) {
+    return
+  }
+
+  await clearLocalData()
+  recents.value = []
+  currentDocument.value = null
+  toast.value = '本机记录和草稿已清除。'
+}
+
+function closeReader() {
+  currentDocument.value = null
+  isEditing.value = false
+  showExport.value = false
+  showDisplay.value = false
+  query.value = ''
+}
+
+function setViewMode(value: string) {
+  if (!currentDocument.value) {
+    return
+  }
+
+  currentDocument.value = {
+    ...currentDocument.value,
+    viewMode: value as ReaderViewMode,
+  }
+}
+
+function toggleEditing() {
+  if (!currentDocument.value) {
+    return
+  }
+
+  isEditing.value = !isEditing.value
+
+  if (isEditing.value && ['md', 'html', 'json', 'docx', 'txt'].includes(currentDocument.value.kind)) {
+    setViewMode(currentDocument.value.kind === 'txt' ? 'text' : 'source')
+  }
+
+  if (!isEditing.value) {
+    toast.value = '草稿已自动保存在本机。'
+  }
+}
+
+async function updateEditableText(value: string) {
+  const document = currentDocument.value
+  if (!document) {
+    return
+  }
+
+  currentDocument.value = {
+    ...document,
+    editableText: value,
+    rawText: value,
+    textContent: value,
+  }
+
+  const sequence = ++editSequence
+  const { updateSourceDocument } = await import('./editors/documentEditing')
+
+  if (sequence === editSequence && currentDocument.value) {
+    currentDocument.value = updateSourceDocument(currentDocument.value, value, settings.value)
+  }
+}
+
+function updateCell(rowIndex: number, colIndex: number, value: string) {
+  const doc = currentDocument.value
+  if (!doc) {
+    return
+  }
+
+  currentDocument.value = updateTableCell(doc, doc.activeSheetIndex ?? 0, rowIndex, colIndex, value)
+}
+
+function selectSheet(index: number) {
+  if (!currentDocument.value) {
+    return
+  }
+
+  currentDocument.value = switchSheet(currentDocument.value, index)
+}
+
+function copySearchPreview(preview: string) {
+  void navigator.clipboard?.writeText(preview)
+  toast.value = '已复制命中片段。'
+}
+
+function applyTheme(value: AppSettings) {
+  const root = document.documentElement
+  if (value.theme === 'system') {
+    root.removeAttribute('data-theme')
+  } else {
+    root.dataset.theme = value.theme
+  }
+}
+
+function formatKind(kind: string): string {
+  return kind.toUpperCase()
+}
+</script>
+
+<template>
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true">
+          <FileText :size="22" />
+        </span>
+        <div>
+          <p class="brand-name">轻阅档</p>
+          <p class="brand-subtitle">纯前端本地文件阅读与轻编辑</p>
+        </div>
+      </div>
+      <span class="local-badge">
+        <ShieldCheck :size="16" aria-hidden="true" />
+        无服务器
+      </span>
+    </header>
+
+    <main v-if="!currentDocument" class="home-shell">
+      <section v-if="activeTab === 'files'" class="page-stack">
+        <FileDropZone @select="handleFile" />
+
+        <section class="panel" aria-labelledby="recent-title">
+          <header class="section-head">
+            <div>
+              <p class="eyebrow">最近</p>
+              <h2 id="recent-title">本机记录</h2>
+            </div>
+            <button class="text-button" type="button" @click="activeTab = 'recent'">查看全部</button>
+          </header>
+
+          <div v-if="recentPreview.length" class="recent-list compact">
+            <button
+              v-for="record in recentPreview"
+              :key="record.id"
+              class="recent-row"
+              type="button"
+              @click="openRecent(record)"
+            >
+              <span class="file-pill">{{ formatKind(record.kind) }}</span>
+              <span>
+                <strong>{{ record.name }}</strong>
+                <small>{{ formatBytes(record.size) }} · {{ record.draftUpdatedAt ? '有草稿' : '最近打开' }}</small>
+              </span>
+            </button>
+          </div>
+          <StatusNotice v-else>
+            最近和草稿只保存在当前浏览器。重新打开原文件时，可恢复同一文件的本机草稿。
+          </StatusNotice>
+        </section>
+      </section>
+
+      <section v-else-if="activeTab === 'recent'" class="page-stack">
+        <section class="panel">
+          <header class="section-head">
+            <div>
+              <p class="eyebrow">最近与草稿</p>
+              <h1>本机文件记录</h1>
+            </div>
+            <button class="danger-button" type="button" :disabled="!recents.length" @click="clearAllData">
+              <Trash2 :size="18" aria-hidden="true" />
+              全部清除
+            </button>
+          </header>
+
+          <div v-if="recents.length" class="recent-list">
+            <article v-for="record in recents" :key="record.id" class="record-card">
+              <button class="record-main" type="button" @click="openRecent(record)">
+                <span class="file-pill">{{ formatKind(record.kind) }}</span>
+                <span>
+                  <strong>{{ record.name }}</strong>
+                  <small>{{ formatBytes(record.size) }} · {{ record.draftUpdatedAt ? '草稿已保存' : '仅元数据' }}</small>
+                </span>
+              </button>
+              <button class="icon-button" type="button" aria-label="删除记录" @click="removeRecord(record.id)">
+                <Trash2 :size="18" aria-hidden="true" />
+              </button>
+            </article>
+          </div>
+
+          <StatusNotice v-else>当前没有最近记录。选择一个文件后，这里会显示本机元数据和草稿状态。</StatusNotice>
+        </section>
+      </section>
+
+      <section v-else class="page-stack">
+        <section class="panel settings-panel" aria-labelledby="settings-title">
+          <header class="section-head">
+            <div>
+              <p class="eyebrow">设置</p>
+              <h1 id="settings-title">阅读偏好与隐私</h1>
+            </div>
+          </header>
+
+          <label class="setting-row">
+            <span>
+              <strong>主题</strong>
+              <small>跟随系统或固定浅色/深色</small>
+            </span>
+            <select v-model="settings.theme">
+              <option value="system">跟随系统</option>
+              <option value="light">浅色</option>
+              <option value="dark">深色</option>
+            </select>
+          </label>
+
+          <label class="setting-row">
+            <span>
+              <strong>默认字号</strong>
+              <small>{{ Math.round(settings.fontScale * 100) }}%</small>
+            </span>
+            <input v-model.number="settings.fontScale" type="range" min="0.9" max="1.25" step="0.05" />
+          </label>
+
+          <label class="setting-row">
+            <span>
+              <strong>表格密度</strong>
+              <small>影响手机表格和卡片间距</small>
+            </span>
+            <select v-model="settings.tableDensity">
+              <option value="comfortable">舒适</option>
+              <option value="compact">紧凑</option>
+            </select>
+          </label>
+
+          <label class="setting-row">
+            <span>
+              <strong>远程图片</strong>
+              <small>默认阻止导入内容加载外部资源</small>
+            </span>
+            <input v-model="settings.loadRemoteImages" type="checkbox" />
+          </label>
+
+          <StatusNotice>
+            文件内容、草稿和最近记录仅保存在当前浏览器。Service Worker 只缓存应用静态资源，不默认缓存用户导入文件。
+          </StatusNotice>
+
+          <button class="danger-button full" type="button" @click="clearAllData">
+            <Trash2 :size="18" aria-hidden="true" />
+            清除本机记录与草稿
+          </button>
+        </section>
+      </section>
+    </main>
+
+    <main v-else class="reader-shell">
+      <header class="reader-header">
+        <button class="icon-button" type="button" aria-label="返回首页" @click="closeReader">
+          <ArrowLeft :size="20" aria-hidden="true" />
+        </button>
+        <div class="reader-title">
+          <p>{{ currentDocument.meta.name }}</p>
+          <small>{{ formatKind(currentDocument.kind) }} · {{ formatBytes(currentDocument.meta.size) }}</small>
+        </div>
+        <button class="icon-button" type="button" aria-label="导出" @click="showExport = true">
+          <Download :size="20" aria-hidden="true" />
+        </button>
+      </header>
+
+      <section class="reader-body" :style="{ '--reader-scale': settings.fontScale }">
+        <div v-if="currentDocument.warnings.length" class="warning-stack">
+          <StatusNotice
+            v-for="warning in currentDocument.warnings.slice(0, 3)"
+            :key="warning"
+            tone="warning"
+          >
+            {{ warning }}
+          </StatusNotice>
+        </div>
+
+        <div v-if="searchMatches.length" class="search-results" aria-label="搜索结果">
+          <button
+            v-for="match in searchMatches.slice(0, 6)"
+            :key="match.index"
+            type="button"
+            @click="copySearchPreview(match.preview)"
+          >
+            <Search :size="15" aria-hidden="true" />
+            <span>{{ match.preview }}</span>
+          </button>
+        </div>
+
+        <div v-if="currentDocument.sheets?.length" class="sheet-tabs" role="tablist" aria-label="工作表">
+          <button
+            v-for="(sheet, index) in currentDocument.sheets"
+            :key="sheet.name"
+            type="button"
+            :class="{ active: (currentDocument.activeSheetIndex ?? 0) === index }"
+            @click="selectSheet(index)"
+          >
+            {{ sheet.name }}
+          </button>
+        </div>
+
+        <article class="reader-surface" :class="[`kind-${currentDocument.kind}`, `mode-${currentDocument.viewMode}`, settings.tableDensity]">
+          <template v-if="isEditing && ['txt', 'md', 'html', 'json', 'docx'].includes(currentDocument.kind)">
+            <label class="editor-label" for="source-editor">源码或文字编辑</label>
+            <textarea
+              id="source-editor"
+              class="source-editor"
+              :value="currentDocument.editableText"
+              spellcheck="false"
+              @input="updateEditableText(($event.target as HTMLTextAreaElement).value)"
+            />
+            <StatusNotice v-if="currentDocument.jsonError" tone="danger">
+              JSON 无效：{{ currentDocument.jsonError }}
+            </StatusNotice>
+          </template>
+
+          <template v-else-if="currentDocument.sheets && currentSheet && currentDocument.viewMode === 'cards'">
+            <div class="card-list">
+              <article v-for="{ row, index } in visibleRows" :key="index" class="data-card">
+                <h3>{{ String(row[0] || `第 ${index + 1} 行`) }}</h3>
+                <dl>
+                  <template v-for="(header, colIndex) in currentSheet.headers" :key="header + colIndex">
+                    <dt>{{ header }}</dt>
+                    <dd>
+                      <input
+                        v-if="isEditing"
+                        :value="String(row[colIndex] ?? '')"
+                        @input="updateCell(index, colIndex, ($event.target as HTMLInputElement).value)"
+                      />
+                      <span v-else>{{ row[colIndex] }}</span>
+                    </dd>
+                  </template>
+                </dl>
+              </article>
+            </div>
+          </template>
+
+          <template v-else-if="currentDocument.sheets && currentSheet">
+            <div class="table-wrap" tabindex="0" aria-label="表格内容，可横向滚动">
+              <table>
+                <thead>
+                  <tr>
+                    <th v-for="header in currentSheet.headers" :key="header">{{ header }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="{ row, index } in visibleRows" :key="index">
+                    <td v-for="(cell, colIndex) in row" :key="colIndex">
+                      <input
+                        v-if="isEditing"
+                        :value="String(cell ?? '')"
+                        @input="updateCell(index, colIndex, ($event.target as HTMLInputElement).value)"
+                      />
+                      <span v-else>{{ cell }}</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p v-if="visibleRows.length < (currentSheet?.rows.length ?? 0)" class="table-note">
+              当前仅渲染前 250 行以保持手机流畅，可通过搜索缩小范围后导出。
+            </p>
+          </template>
+
+          <template v-else-if="currentDocument.kind === 'json' && currentDocument.viewMode === 'tree' && currentDocument.jsonValue !== undefined">
+            <JsonTree name="root" :value="currentDocument.jsonValue" />
+          </template>
+
+          <template v-else-if="currentDocument.viewMode === 'preview' && currentDocument.kind === 'html'">
+            <iframe
+              class="html-preview"
+              title="HTML 安全预览"
+              sandbox=""
+              :srcdoc="buildSandboxSrcDoc(currentDocument.safeHtml ?? '')"
+            />
+          </template>
+
+          <template v-else-if="['preview', 'document'].includes(currentDocument.viewMode) && currentDocument.safeHtml">
+            <div class="rich-content" v-html="currentDocument.safeHtml" />
+          </template>
+
+          <template v-else>
+            <pre class="plain-content" v-html="highlightText(currentDocument.editableText || currentDocument.textContent, query)" />
+          </template>
+        </article>
+      </section>
+
+      <section v-if="showDisplay" class="display-panel" aria-label="显示设置">
+        <SegmentedControl
+          v-if="viewOptions.length > 1"
+          :model-value="currentDocument.viewMode"
+          :options="viewOptions"
+          label="视图切换"
+          @update:model-value="setViewMode"
+        />
+
+        <label class="range-row">
+          <span>字号</span>
+          <input v-model.number="settings.fontScale" type="range" min="0.9" max="1.25" step="0.05" />
+        </label>
+      </section>
+
+      <footer class="reader-toolbar">
+        <label class="toolbar-search">
+          <Search :size="18" aria-hidden="true" />
+          <input v-model="query" type="search" placeholder="搜索内容" />
+        </label>
+        <button type="button" @click="showDisplay = !showDisplay">
+          <SlidersHorizontal :size="19" aria-hidden="true" />
+          显示
+        </button>
+        <button type="button" :class="{ active: isEditing }" @click="toggleEditing">
+          <Save v-if="isEditing" :size="19" aria-hidden="true" />
+          <SquarePen v-else :size="19" aria-hidden="true" />
+          {{ isEditing ? '完成' : '编辑' }}
+        </button>
+        <button type="button" @click="showExport = true">
+          <Download :size="19" aria-hidden="true" />
+          导出
+        </button>
+      </footer>
+
+      <ExportPanel
+        v-if="showExport"
+        :document="currentDocument"
+        @close="showExport = false"
+        @done="(message) => { toast = message; showExport = false }"
+        @error="(message) => { error = message }"
+      />
+    </main>
+
+    <nav class="bottom-nav" aria-label="主导航">
+      <button type="button" :class="{ active: activeTab === 'files' && !currentDocument }" @click="activeTab = 'files'; closeReader()">
+        <House :size="19" aria-hidden="true" />
+        文件
+      </button>
+      <button type="button" :class="{ active: activeTab === 'recent' && !currentDocument }" @click="activeTab = 'recent'; closeReader()">
+        <History :size="19" aria-hidden="true" />
+        最近
+      </button>
+      <button type="button" :class="{ active: activeTab === 'settings' && !currentDocument }" @click="activeTab = 'settings'; closeReader()">
+        <Settings :size="19" aria-hidden="true" />
+        设置
+      </button>
+    </nav>
+
+    <div v-if="busy" class="busy-layer" role="status" aria-live="polite">
+      <LoaderCircle class="spin" :size="28" aria-hidden="true" />
+      <strong>{{ busy.label }}</strong>
+      <span>{{ busy.detail }}</span>
+    </div>
+
+    <div v-if="toast" class="toast success" role="status">
+      <BookOpen :size="17" aria-hidden="true" />
+      {{ toast }}
+      <button type="button" aria-label="关闭提示" @click="toast = ''">×</button>
+    </div>
+
+    <div v-if="error" class="toast danger" role="alert">
+      <Eye :size="17" aria-hidden="true" />
+      {{ error }}
+      <button type="button" aria-label="关闭错误" @click="error = ''">×</button>
+    </div>
+  </div>
+</template>

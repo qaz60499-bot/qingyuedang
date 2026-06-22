@@ -1,0 +1,57 @@
+import DOMPurify from 'dompurify'
+
+export interface SanitizedHtml {
+  html: string
+  warnings: string[]
+}
+
+const BLOCKED_RESOURCE_SELECTOR = 'img[src], source[src], video[src], audio[src], link[href], a[href]'
+
+export function sanitizeImportedHtml(source: string, options = { loadRemoteImages: false }): SanitizedHtml {
+  const warnings = new Set<string>()
+  const safe = DOMPurify.sanitize(source, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'meta'],
+    FORBID_ATTR: ['srcdoc'],
+  })
+
+  const doc = new DOMParser().parseFromString(safe, 'text/html')
+
+  doc.querySelectorAll(BLOCKED_RESOURCE_SELECTOR).forEach((node) => {
+    const attr = node.hasAttribute('src') ? 'src' : 'href'
+    const value = node.getAttribute(attr)
+
+    if (!value) {
+      return
+    }
+
+    if (isRemoteUrl(value) && (attr !== 'src' || !options.loadRemoteImages)) {
+      node.removeAttribute(attr)
+      node.setAttribute('data-blocked-url', value)
+      warnings.add('已阻止外部资源加载，避免导入内容向外部站点发起请求。')
+    }
+
+    if (attr === 'href') {
+      node.setAttribute('target', '_blank')
+      node.setAttribute('rel', 'noopener noreferrer')
+    }
+  })
+
+  doc.querySelectorAll('*').forEach((node) => {
+    Array.from(node.attributes).forEach((attribute) => {
+      if (attribute.name.startsWith('on')) {
+        node.removeAttribute(attribute.name)
+        warnings.add('已移除事件属性，导入 HTML 不会执行脚本。')
+      }
+    })
+  })
+
+  return {
+    html: doc.body.innerHTML,
+    warnings: Array.from(warnings),
+  }
+}
+
+function isRemoteUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value) || /^\/\//.test(value)
+}
