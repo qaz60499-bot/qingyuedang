@@ -708,6 +708,16 @@ mark {
   background: #fde68a;
 }
 
+.html-preview-tools {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.html-preview-tools .text-button {
+  width: 100%;
+}
+
 .html-preview {
   width: 100%;
   min-height: 62svh;

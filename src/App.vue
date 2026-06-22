@@ -30,7 +30,7 @@ import {
 } from './editors/tableEditing'
 import { createFileMeta, formatBytes } from './file-core/detect'
 import { parseFile } from './parsers'
-import { buildSandboxSrcDoc } from './security/sandbox'
+import { buildInteractiveSandboxSrcDoc, buildSandboxSrcDoc } from './security/sandbox'
 import {
   clearLocalData,
   getDraft,
@@ -62,6 +62,7 @@ const settings = ref<AppSettings>({ ...DEFAULT_SETTINGS })
 const isEditing = ref(false)
 const showExport = ref(false)
 const showDisplay = ref(false)
+const htmlInteractivePreview = ref(false)
 const query = ref('')
 const busy = ref<BusyState | null>(null)
 const toast = ref('')
@@ -190,6 +191,7 @@ async function handleFile(file: File) {
   query.value = ''
   showDisplay.value = false
   showExport.value = false
+  htmlInteractivePreview.value = false
   isEditing.value = false
 
   try {
@@ -207,6 +209,7 @@ async function handleFile(file: File) {
     const existingDraft = await getDraft(meta.id)
     if (existingDraft) {
       currentDocument.value = existingDraft.document
+      htmlInteractivePreview.value = false
       toast.value = '已恢复此文件的本机草稿。'
       busy.value = null
       activeTab.value = 'files'
@@ -222,6 +225,7 @@ async function handleFile(file: File) {
     })
 
     currentDocument.value = parsed
+    htmlInteractivePreview.value = false
     await saveRecent(parsed)
     recents.value = await listRecents()
     activeTab.value = 'files'
@@ -242,6 +246,7 @@ async function openRecent(record: RecentRecord) {
   currentDocument.value = draft.document
   query.value = ''
   isEditing.value = false
+  htmlInteractivePreview.value = false
   activeTab.value = 'files'
   toast.value = '已打开本机草稿。'
 }
@@ -270,6 +275,7 @@ function closeReader() {
   isEditing.value = false
   showExport.value = false
   showDisplay.value = false
+  htmlInteractivePreview.value = false
   query.value = ''
 }
 
@@ -618,11 +624,27 @@ function formatKind(kind: string): string {
           </template>
 
           <template v-else-if="currentDocument.viewMode === 'preview' && currentDocument.kind === 'html'">
+            <div class="html-preview-tools">
+              <StatusNotice :tone="htmlInteractivePreview ? 'warning' : 'info'">
+                {{
+                  htmlInteractivePreview
+                    ? '已开启本次交互预览：脚本在 sandbox 中运行，网络请求、表单和父页面访问仍被限制。'
+                    : '当前是安全预览：脚本已禁用。若这是小游戏或交互页面，可仅本次开启交互预览。'
+                }}
+              </StatusNotice>
+              <button
+                class="text-button"
+                type="button"
+                @click="htmlInteractivePreview = !htmlInteractivePreview"
+              >
+                {{ htmlInteractivePreview ? '返回安全预览' : '允许本次交互预览' }}
+              </button>
+            </div>
             <iframe
               class="html-preview"
-              title="HTML 安全预览"
-              sandbox=""
-              :srcdoc="buildSandboxSrcDoc(currentDocument.safeHtml ?? '')"
+              :title="htmlInteractivePreview ? 'HTML 交互预览' : 'HTML 安全预览'"
+              :sandbox="htmlInteractivePreview ? 'allow-scripts' : ''"
+              :srcdoc="htmlInteractivePreview ? buildInteractiveSandboxSrcDoc(currentDocument.rawText) : buildSandboxSrcDoc(currentDocument.safeHtml ?? '')"
             />
           </template>
 

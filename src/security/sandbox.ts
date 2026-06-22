@@ -18,3 +18,21 @@ export function buildSandboxSrcDoc(html: string): string {
 <body>${html}</body>
 </html>`
 }
+
+export function buildInteractiveSandboxSrcDoc(html: string): string {
+  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; connect-src 'none'; frame-src 'none'; object-src 'none';" />`
+
+  if (/<head[\s>]/i.test(html)) {
+    return html.replace(/<head([^>]*)>/i, `<head$1>${csp}`)
+  }
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  ${csp}
+</head>
+<body>${html}</body>
+</html>`
+}
