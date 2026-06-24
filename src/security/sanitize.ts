@@ -1,4 +1,4 @@
-import DOMPurify from 'dompurify'
+import createDOMPurify from 'dompurify'
 
 export interface SanitizedHtml {
   html: string
@@ -7,13 +7,13 @@ export interface SanitizedHtml {
 
 const BLOCKED_RESOURCE_SELECTOR = 'img[src], source[src], video[src], audio[src], link[href], a[href]'
 
-export function sanitizeImportedHtml(source: string, options = { loadRemoteImages: false }): SanitizedHtml {
+export function sanitizeImportedHtml(source: string): SanitizedHtml {
   const warnings = new Set<string>()
-  const safe = DOMPurify.sanitize(source, {
-    USE_PROFILES: { html: true },
-    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'meta'],
-    FORBID_ATTR: ['srcdoc'],
-  })
+  const safe = sanitizeMarkup(source)
+
+  if (typeof DOMParser === 'undefined') {
+    return sanitizeWithoutDomParser(safe)
+  }
 
   const doc = new DOMParser().parseFromString(safe, 'text/html')
 
@@ -25,7 +25,7 @@ export function sanitizeImportedHtml(source: string, options = { loadRemoteImage
       return
     }
 
-    if (isRemoteUrl(value) && (attr !== 'src' || !options.loadRemoteImages)) {
+    if (isRemoteUrl(value)) {
       node.removeAttribute(attr)
       node.setAttribute('data-blocked-url', value)
       warnings.add('已阻止外部资源加载，避免导入内容向外部站点发起请求。')
@@ -50,6 +50,36 @@ export function sanitizeImportedHtml(source: string, options = { loadRemoteImage
     html: doc.body.innerHTML,
     warnings: Array.from(warnings),
   }
+}
+
+function sanitizeWithoutDomParser(source: string): SanitizedHtml {
+  const warnings = new Set<string>()
+  const html = source.replace(/\s(?:src|href)=["'](https?:\/\/[^"']+|\/\/[^"']+)["']/gi, (_match, url: string) => {
+    warnings.add('已阻止外部资源加载，避免导入内容向外部站点发起请求。')
+    return ` data-blocked-url="${url.replaceAll('"', '&quot;')}"`
+  })
+
+  return {
+    html,
+    warnings: Array.from(warnings),
+  }
+}
+
+function sanitizeMarkup(source: string): string {
+  if (typeof window === 'undefined') {
+    return source
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+      .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
+  }
+
+  const purify = typeof createDOMPurify === 'function'
+    ? createDOMPurify(window)
+    : createDOMPurify
+  return purify.sanitize(source, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'meta'],
+    FORBID_ATTR: ['srcdoc'],
+  })
 }
 
 function isRemoteUrl(value: string): boolean {

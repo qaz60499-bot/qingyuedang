@@ -5,7 +5,7 @@ import { createBaseDocument, readFileText, type ParseContext } from './index'
 export async function parseHtml(file: File, context: ParseContext): Promise<ParsedDocument> {
   const text = await readFileText(file)
   context.report('parse', '清理 HTML 并生成沙盒预览')
-  const sanitized = sanitizeImportedHtml(text, context.settings)
+  const sanitized = sanitizeImportedHtml(text)
 
   return createBaseDocument(context, {
     title: file.name,

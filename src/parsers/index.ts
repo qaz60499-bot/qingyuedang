@@ -6,10 +6,12 @@ export interface ParseContext {
   meta: FileMeta
   settings: AppSettings
   report: (stage: ParseStage, message: string) => void
+  signal?: AbortSignal
 }
 
 export async function parseFile(file: File, context: ParseContext): Promise<ParsedDocument> {
   context.report('read', '读取文件')
+  throwIfAborted(context)
 
   switch (context.meta.kind) {
     case 'docx': {
@@ -56,6 +58,12 @@ export async function parseFile(file: File, context: ParseContext): Promise<Pars
 export async function readFileText(file: File): Promise<string> {
   const buffer = await file.arrayBuffer()
   return new TextDecoder('utf-8', { fatal: false }).decode(buffer)
+}
+
+export function throwIfAborted(context: ParseContext): void {
+  if (context.signal?.aborted) {
+    throw new DOMException('已取消解析。', 'AbortError')
+  }
 }
 
 export function createBaseDocument(

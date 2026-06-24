@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type { AppSettings, ParsedDocument } from '../app/types'
+import { filterTableRows, getTableRangeText, paginateTableRows } from '../composables/useTableTools'
 import { updateSourceDocument } from '../editors/documentEditing'
 import { sortTableRows } from '../editors/tableEditing'
 import { detectFileKind, formatBytes } from '../file-core/detect'
 import { getLottieMetadata } from '../parsers/lottie'
+import { matrixToSheet, parseCsv } from '../parsers/parseCsv'
 import { parsePdf } from '../parsers/parsePdf'
+import { sanitizeImportedHtml } from '../security/sanitize'
 import { buildSandboxSrcDoc } from '../security/sandbox'
+import { normalizeSettings, storageErrorMessage } from '../storage/db'
 import { findMatches } from '../utils/search'
 
 describe('file core', () => {
@@ -33,6 +37,14 @@ describe('file core', () => {
     expect(source).toContain("default-src 'none'")
     expect(source).not.toContain('<script')
     expect(source).toContain('<h1>Overview</h1>')
+  })
+
+  it('blocks remote HTML resources while keeping local data images', () => {
+    const sanitized = sanitizeImportedHtml('<img src="https://example.com/a.png"><img src="data:image/png;base64,aaa">')
+
+    expect(sanitized.html).not.toContain('src="https://example.com/a.png"')
+    expect(sanitized.html).toContain('data:image/png;base64,aaa')
+    expect(sanitized.warnings[0]).toContain('已阻止外部资源加载')
   })
 
   it('creates a local-only PDF reading document', async () => {
@@ -83,6 +95,72 @@ describe('file core', () => {
     expect(rows.map((item) => item.index)).toEqual([0, 1, 2])
   })
 
+  it('keeps table row and column source counts while loading limited data', () => {
+    const matrix = [
+      ['A', 'B'],
+      ['1', '2'],
+      ['3', '4'],
+    ]
+    const sheet = matrixToSheet('Sheet 1', matrix, 6001, 120)
+
+    expect(sheet.rowCount).toBe(6000)
+    expect(sheet.colCount).toBe(120)
+    expect(sheet.headers).toHaveLength(80)
+    expect(sheet.truncated).toBe(true)
+  })
+
+  it('filters and paginates table rows without changing export source rows', () => {
+    const sheet = matrixToSheet('CSV', [
+      ['Name', 'City'],
+      ...Array.from({ length: 135 }, (_, index) => [`Item ${index + 1}`, index % 2 ? 'Suzhou' : 'Shanghai']),
+    ])
+    const filtered = filterTableRows(sheet, 'item', 1, 'shanghai')
+    const page = paginateTableRows(filtered, 2, 20)
+
+    expect(filtered).toHaveLength(68)
+    expect(page).toHaveLength(20)
+    expect(getTableRangeText(filtered.length, 2, 20)).toBe('第 21–40 行，共 68 行')
+  })
+
+  it('cancels CSV parsing before parsed results become active', async () => {
+    const controller = new AbortController()
+    controller.abort()
+
+    await expect(parseCsv(file('data.csv', 'text/csv'), {
+      meta: {
+        id: 'csv-test',
+        name: 'data.csv',
+        kind: 'csv',
+        size: 10,
+        mime: 'text/csv',
+        lastModified: 0,
+        fingerprint: 'csv-test',
+        openedAt: 0,
+        warnings: [],
+      },
+      settings,
+      signal: controller.signal,
+      report: () => undefined,
+    })).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('migrates old settings that still contain removed remote-image flags', () => {
+    expect(normalizeSettings({
+      theme: 'dark',
+      fontScale: 2,
+      tableDensity: 'compact',
+      loadRemoteImages: true,
+    })).toEqual({
+      theme: 'dark',
+      fontScale: 1.25,
+      tableDensity: 'compact',
+    })
+  })
+
+  it('turns quota errors into actionable local-storage guidance', () => {
+    expect(storageErrorMessage(new DOMException('full', 'QuotaExceededError'))).toContain('清理旧草稿')
+  })
+
   it('detects Lottie animation JSON metadata', () => {
     const meta = getLottieMetadata({
       v: '5.6.1',
@@ -112,7 +190,6 @@ describe('file core', () => {
         nm: 'Updated animation',
         layers: [],
       }),
-      settings,
     )
 
     expect(updated.jsonAnimation?.name).toBe('Updated animation')
@@ -121,7 +198,7 @@ describe('file core', () => {
   })
 
   it('clears stale JSON and animation state after invalid edits', () => {
-    const updated = updateSourceDocument(lottieDocument(), '{invalid', settings)
+    const updated = updateSourceDocument(lottieDocument(), '{invalid')
 
     expect(updated.jsonValue).toBeUndefined()
     expect(updated.jsonAnimation).toBeUndefined()
@@ -133,7 +210,6 @@ const settings: AppSettings = {
   theme: 'system',
   fontScale: 1,
   tableDensity: 'comfortable',
-  loadRemoteImages: false,
 }
 
 function lottieDocument(): ParsedDocument {

@@ -66,7 +66,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
   fontScale: 1,
   tableDensity: 'comfortable',
-  loadRemoteImages: false,
 }
 
 export const FILE_LIMITS = {

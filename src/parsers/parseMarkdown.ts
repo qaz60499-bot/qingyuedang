@@ -13,7 +13,7 @@ export async function parseMarkdown(file: File, context: ParseContext): Promise<
   const text = await readFileText(file)
   context.report('parse', '渲染 Markdown')
   const rendered = md.render(text)
-  const sanitized = sanitizeImportedHtml(rendered, context.settings)
+  const sanitized = sanitizeImportedHtml(rendered)
 
   return createBaseDocument(context, {
     title: file.name,
