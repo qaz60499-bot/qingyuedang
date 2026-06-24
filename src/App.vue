@@ -30,6 +30,14 @@ import LottiePreview from './components/LottiePreview.vue'
 import SegmentedControl from './components/SegmentedControl.vue'
 import StatusNotice from './components/StatusNotice.vue'
 import {
+  filterTableRows,
+  getTableRangeText,
+  getTotalTablePages,
+  paginateTableRows,
+  type TableRowView,
+} from './composables/useTableTools'
+import { useDraftAutosave } from './composables/useDraftAutosave'
+import {
   sortTableRows,
   switchSheet,
   updateTableCell,
@@ -50,19 +58,16 @@ import {
   saveRecent,
   saveSettings,
   setRecentFavorite,
+  storageErrorMessage,
 } from './storage/db'
 import { findMatches, highlightText } from './utils/search'
 
 type TabKey = 'files' | 'recent' | 'settings'
+const TABLE_PAGE_SIZE = 100
 
 interface BusyState {
   label: string
   detail: string
-}
-
-interface TableRowView {
-  row: TableCellValue[]
-  index: number
 }
 
 interface OutlineItem {
@@ -81,20 +86,50 @@ const showExport = ref(false)
 const showDisplay = ref(false)
 const showOutline = ref(false)
 const htmlInteractivePreview = ref(false)
+const queryInput = ref('')
 const query = ref('')
 const filterColumn = ref<number | null>(null)
+const filterValueInput = ref('')
 const filterValue = ref('')
 const hideEmptyColumns = ref(false)
 const sortColumn = ref<number | null>(null)
 const sortDirection = ref<TableSortDirection>('asc')
+const tablePage = ref(1)
+const activeSearchIndex = ref(0)
 const readingProgressPercent = ref(0)
 const installPrompt = ref<BeforeInstallPromptEvent | null>(null)
 const busy = ref<BusyState | null>(null)
 const toast = ref('')
 const error = ref('')
-let draftTimer: number | undefined
+const parseController = ref<AbortController | null>(null)
+const storageUsageText = ref('正在估算')
+const storagePersisted = ref<boolean | null>(null)
+const swUpdate = ref<((reloadPage?: boolean) => Promise<void>) | null>(null)
+const isOffline = ref(!navigator.onLine)
 let readingProgressTimer: number | undefined
 let editSequence = 0
+let queryTimer: number | undefined
+let filterTimer: number | undefined
+
+const draftAutosave = useDraftAutosave({
+  document: currentDocument,
+  saveDocument: saveDraft,
+  onSaved: (document, updatedAt) => {
+    if (currentDocument.value?.id === document.id) {
+      currentDocument.value = {
+        ...currentDocument.value,
+        meta: {
+          ...currentDocument.value.meta,
+          draftUpdatedAt: updatedAt,
+        },
+      }
+    }
+    void refreshRecents()
+  },
+  onError: (exception) => {
+    error.value = storageErrorMessage(exception)
+  },
+})
 
 const searchMatches = computed(() => {
   if (!currentDocument.value) {
@@ -103,6 +138,8 @@ const searchMatches = computed(() => {
 
   return findMatches(currentDocument.value.textContent, query.value)
 })
+
+const activeSearchMatch = computed(() => searchMatches.value[activeSearchIndex.value])
 
 const currentSheet = computed(() => {
   const doc = currentDocument.value
@@ -145,31 +182,24 @@ const shownColumnIndexes = computed(() => {
 })
 
 const filteredRows = computed<TableRowView[]>(() => {
-  const sheet = currentSheet.value
-  const normalizedQuery = query.value.trim().toLowerCase()
-  const normalizedFilter = filterValue.value.trim().toLowerCase()
-
-  if (!sheet) {
-    return []
-  }
-
-  return sheet.rows
-    .map((row, index) => ({ row, index }))
-    .filter(({ row }) => {
-      const matchesGlobal = !normalizedQuery || row.join(' ').toLowerCase().includes(normalizedQuery)
-      const matchesColumn = !normalizedFilter || filterColumn.value === null
-        ? true
-        : String(row[filterColumn.value] ?? '').toLowerCase().includes(normalizedFilter)
-      return matchesGlobal && matchesColumn
-    })
+  return filterTableRows(currentSheet.value, query.value, filterColumn.value, filterValue.value)
 })
 
-const visibleRows = computed<TableRowView[]>(() => {
-  const rows = sortColumn.value === null
+const sortedRows = computed<TableRowView[]>(() => {
+  return sortColumn.value === null
     ? filteredRows.value
     : sortTableRows(filteredRows.value, sortColumn.value, sortDirection.value)
+})
 
-  return rows.slice(0, 250)
+const totalTablePages = computed(() => getTotalTablePages(sortedRows.value.length, TABLE_PAGE_SIZE))
+const currentTablePage = computed(() => Math.min(Math.max(1, tablePage.value), totalTablePages.value))
+
+const visibleRows = computed<TableRowView[]>(() => {
+  return paginateTableRows(sortedRows.value, currentTablePage.value, TABLE_PAGE_SIZE)
+})
+
+const tableRangeText = computed(() => {
+  return getTableRangeText(sortedRows.value.length, currentTablePage.value, TABLE_PAGE_SIZE)
 })
 
 const filteredExportDocument = computed<ParsedDocument | undefined>(() => {
@@ -184,9 +214,7 @@ const filteredExportDocument = computed<ParsedDocument | undefined>(() => {
     return undefined
   }
 
-  const rows = sortColumn.value === null
-    ? filteredRows.value
-    : sortTableRows(filteredRows.value, sortColumn.value, sortDirection.value)
+  const rows = sortedRows.value
   const headers = shownColumnIndexes.value.map((index) => sheet.headers[index])
   const exportedRows = rows.map(({ row }) => shownColumnIndexes.value.map((index) => row[index] ?? ''))
   const exportedSheet = {
@@ -206,24 +234,35 @@ const recentPreview = computed(() => recents.value.slice(0, 5))
 
 onMounted(async () => {
   window.addEventListener('scroll', handleReaderScroll, { passive: true })
-  window.addEventListener('pagehide', persistCurrentReadingProgress)
+  window.addEventListener('pagehide', handlePageHide)
   window.addEventListener('beforeinstallprompt', captureInstallPrompt)
   window.addEventListener('appinstalled', handleAppInstalled)
+  window.addEventListener('online', updateOnlineState)
+  window.addEventListener('offline', updateOnlineState)
+  window.addEventListener('pwa-update-available', handlePwaUpdateAvailable as EventListener)
+  window.addEventListener('pwa-offline-ready', handlePwaOfflineReady)
   registerFileLaunchHandler()
   settings.value = await loadSettings()
   applyTheme(settings.value)
   recents.value = await listRecents()
+  await refreshStorageEstimate()
 })
 
 onBeforeUnmount(() => {
   persistCurrentReadingProgress()
+  void draftAutosave.flush()
   releasePdfObjectUrl(currentDocument.value)
   window.removeEventListener('scroll', handleReaderScroll)
-  window.removeEventListener('pagehide', persistCurrentReadingProgress)
+  window.removeEventListener('pagehide', handlePageHide)
   window.removeEventListener('beforeinstallprompt', captureInstallPrompt)
   window.removeEventListener('appinstalled', handleAppInstalled)
-  window.clearTimeout(draftTimer)
+  window.removeEventListener('online', updateOnlineState)
+  window.removeEventListener('offline', updateOnlineState)
+  window.removeEventListener('pwa-update-available', handlePwaUpdateAvailable as EventListener)
+  window.removeEventListener('pwa-offline-ready', handlePwaOfflineReady)
   window.clearTimeout(readingProgressTimer)
+  window.clearTimeout(queryTimer)
+  window.clearTimeout(filterTimer)
 })
 
 watch(
@@ -236,23 +275,45 @@ watch(
 )
 
 watch(
-  currentDocument,
-  (document) => {
-    if (!document) {
-      return
-    }
-
-    window.clearTimeout(draftTimer)
-    draftTimer = window.setTimeout(async () => {
-      await saveRecent(document)
-      if (document.kind !== 'pdf') {
-        await saveDraft(document)
-      }
-      recents.value = await listRecents()
-    }, 700)
+  queryInput,
+  (value) => {
+    window.clearTimeout(queryTimer)
+    queryTimer = window.setTimeout(() => {
+      query.value = value
+    }, 250)
   },
-  { deep: true },
 )
+
+watch(
+  filterValueInput,
+  (value) => {
+    window.clearTimeout(filterTimer)
+    filterTimer = window.setTimeout(() => {
+      filterValue.value = value
+    }, 250)
+  },
+)
+
+watch(
+  query,
+  () => {
+    activeSearchIndex.value = 0
+    tablePage.value = 1
+  },
+)
+
+watch(
+  [filterValue, filterColumn, hideEmptyColumns],
+  () => {
+    tablePage.value = 1
+  },
+)
+
+watch(totalTablePages, (pages) => {
+  if (tablePage.value > pages) {
+    tablePage.value = pages
+  }
+})
 
 async function activateDocument(sourceDocument: ParsedDocument) {
   const progress = await getReadingProgress(sourceDocument.id)
@@ -263,6 +324,7 @@ async function activateDocument(sourceDocument: ParsedDocument) {
     : sourceDocument.activeSheetIndex
 
   resetTableTools()
+  draftAutosave.reset()
   showOutline.value = false
   currentDocument.value = {
     ...sourceDocument,
@@ -283,10 +345,17 @@ async function activateDocument(sourceDocument: ParsedDocument) {
 }
 
 async function handleFile(file: File) {
+  await draftAutosave.flush()
   editSequence += 1
+  parseController.value?.abort()
+  const runId = editSequence
+  const controller = new AbortController()
+  parseController.value = controller
   error.value = ''
   toast.value = ''
+  queryInput.value = ''
   query.value = ''
+  activeSearchIndex.value = 0
   showDisplay.value = false
   showExport.value = false
   htmlInteractivePreview.value = false
@@ -296,12 +365,14 @@ async function handleFile(file: File) {
   try {
     busy.value = { label: '读取文件', detail: file.name }
     const meta = await createFileMeta(file)
+    throwIfCancelled(controller.signal)
 
     if (meta.kind === 'unknown') {
       throw new Error('暂不支持该格式。请使用 DOCX、XLSX、PDF、Markdown、HTML、CSV、JSON、Lottie 或 TXT。')
     }
 
     const existingDraft = meta.kind === 'pdf' ? undefined : await getDraft(meta.id)
+    throwIfCancelled(controller.signal)
     if (existingDraft) {
       await activateDocument(existingDraft.document)
       htmlInteractivePreview.value = false
@@ -313,23 +384,36 @@ async function handleFile(file: File) {
     const parsed = await parseFile(file, {
       meta,
       settings: settings.value,
+      signal: controller.signal,
       report: (_stage, message) => {
         busy.value = { label: message, detail: file.name }
       },
     })
+    throwIfCancelled(controller.signal)
+    if (runId !== editSequence) {
+      return
+    }
 
     await activateDocument(parsed)
     htmlInteractivePreview.value = false
     await saveRecent(parsed)
-    recents.value = await listRecents()
+    await refreshRecents()
   } catch (exception) {
-    error.value = exception instanceof Error ? exception.message : '打开文件失败'
+    if (exception instanceof DOMException && exception.name === 'AbortError') {
+      toast.value = '已取消解析，当前文档未被覆盖。'
+    } else {
+      error.value = exception instanceof Error ? exception.message : '打开文件失败'
+    }
   } finally {
-    busy.value = null
+    if (parseController.value === controller) {
+      parseController.value = null
+      busy.value = null
+    }
   }
 }
 
 async function openRecent(record: RecentRecord) {
+  await draftAutosave.flush()
   editSequence += 1
   const draft = await getDraft(record.id)
   if (!draft) {
@@ -349,15 +433,15 @@ async function openRecent(record: RecentRecord) {
 async function toggleFavorite(record: RecentRecord) {
   const favorite = !record.favorite
   await setRecentFavorite(record.id, favorite)
-  recents.value = await listRecents()
+  await refreshRecents()
   toast.value = favorite ? '已收藏并置顶该文件。' : '已取消收藏。'
 }
 
 async function removeRecord(id: string) {
   await removeLocalRecord(id)
-  recents.value = await listRecents()
+  await refreshRecents()
   if (currentDocument.value?.id === id) {
-    window.clearTimeout(draftTimer)
+    draftAutosave.reset()
     releasePdfObjectUrl(currentDocument.value)
     editSequence += 1
     currentDocument.value = null
@@ -369,17 +453,19 @@ async function clearAllData() {
     return
   }
 
-  window.clearTimeout(draftTimer)
+  draftAutosave.reset()
   releasePdfObjectUrl(currentDocument.value)
   editSequence += 1
   await clearLocalData()
   recents.value = []
   currentDocument.value = null
   toast.value = '本机记录和草稿已清除。'
+  await refreshStorageEstimate()
 }
 
-function closeReader() {
+async function closeReader() {
   persistCurrentReadingProgress()
+  await draftAutosave.flush()
   releasePdfObjectUrl(currentDocument.value)
   editSequence += 1
   currentDocument.value = null
@@ -388,7 +474,9 @@ function closeReader() {
   showDisplay.value = false
   htmlInteractivePreview.value = false
   showOutline.value = false
+  queryInput.value = ''
   query.value = ''
+  activeSearchIndex.value = 0
   readingProgressPercent.value = 0
   resetTableTools()
   window.requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'auto' }))
@@ -418,7 +506,11 @@ function toggleEditing() {
   }
 
   if (!isEditing.value) {
-    toast.value = '草稿已自动保存在本机。'
+    void draftAutosave.flush().then(() => {
+      if (!error.value) {
+        toast.value = '草稿已保存在本机。'
+      }
+    })
   }
 }
 
@@ -440,7 +532,8 @@ async function updateEditableText(value: string) {
   const { updateSourceDocument } = await import('./editors/documentEditing')
 
   if (sequence === editSequence && currentDocument.value?.id === documentId) {
-    currentDocument.value = updateSourceDocument(currentDocument.value, value, settings.value)
+    currentDocument.value = updateSourceDocument(currentDocument.value, value)
+    draftAutosave.markDirty(1500)
   }
 }
 
@@ -451,6 +544,7 @@ function updateCell(rowIndex: number, colIndex: number, value: string) {
   }
 
   currentDocument.value = updateTableCell(doc, doc.activeSheetIndex ?? 0, rowIndex, colIndex, value)
+  draftAutosave.markDirty(1500)
 }
 
 function selectSheet(index: number) {
@@ -460,6 +554,7 @@ function selectSheet(index: number) {
 
   currentDocument.value = switchSheet(currentDocument.value, index)
   resetTableTools()
+  tablePage.value = 1
   persistCurrentReadingProgress()
 }
 
@@ -472,11 +567,13 @@ function setSortColumn(event: Event) {
 function toggleSortColumn(index: number) {
   if (sortColumn.value === index) {
     sortDirection.value = sortDirection.value === 'asc' ? 'desc' : 'asc'
+    tablePage.value = 1
     return
   }
 
   sortColumn.value = index
   sortDirection.value = 'asc'
+  tablePage.value = 1
 }
 
 function toggleSortDirection() {
@@ -485,34 +582,43 @@ function toggleSortDirection() {
   }
 
   sortDirection.value = sortDirection.value === 'asc' ? 'desc' : 'asc'
+  tablePage.value = 1
 }
 
 function resetTableSort() {
   sortColumn.value = null
   sortDirection.value = 'asc'
+  tablePage.value = 1
 }
 
 function resetTableTools() {
   resetTableSort()
   filterColumn.value = null
+  filterValueInput.value = ''
   filterValue.value = ''
   hideEmptyColumns.value = false
+  tablePage.value = 1
 }
 
 function setFilterColumn(event: Event) {
   const value = (event.target as HTMLSelectElement).value
   filterColumn.value = value === '' ? null : Number(value)
   if (filterColumn.value === null) {
+    filterValueInput.value = ''
     filterValue.value = ''
   }
+  tablePage.value = 1
 }
 
 function clearTableFilters() {
+  queryInput.value = ''
   query.value = ''
   filterColumn.value = null
+  filterValueInput.value = ''
   filterValue.value = ''
   hideEmptyColumns.value = false
   resetTableSort()
+  tablePage.value = 1
 }
 
 function tableCellHighlight(cell: TableCellValue, columnIndex: number): string {
@@ -536,6 +642,24 @@ function handleReaderScroll() {
   updateReadingProgressPercent()
   window.clearTimeout(readingProgressTimer)
   readingProgressTimer = window.setTimeout(persistCurrentReadingProgress, 220)
+}
+
+function handlePageHide() {
+  persistCurrentReadingProgress()
+  void draftAutosave.flush()
+}
+
+function cancelParsing() {
+  parseController.value?.abort()
+  parseController.value = null
+  busy.value = null
+  toast.value = '已取消解析，当前文档未被覆盖。'
+}
+
+function throwIfCancelled(signal: AbortSignal) {
+  if (signal.aborted) {
+    throw new DOMException('已取消解析。', 'AbortError')
+  }
 }
 
 function updateReadingProgressPercent() {
@@ -576,6 +700,145 @@ function scrollToOutlineItem(index: number) {
     headings[index]?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
   showOutline.value = false
+}
+
+function previousTablePage() {
+  tablePage.value = Math.max(1, tablePage.value - 1)
+}
+
+function nextTablePage() {
+  tablePage.value = Math.min(totalTablePages.value, tablePage.value + 1)
+}
+
+function previousSearchMatch() {
+  if (!searchMatches.value.length) {
+    return
+  }
+
+  activeSearchIndex.value = (activeSearchIndex.value + searchMatches.value.length - 1) % searchMatches.value.length
+  void jumpToSearchMatch(activeSearchIndex.value)
+}
+
+function nextSearchMatch() {
+  if (!searchMatches.value.length) {
+    return
+  }
+
+  activeSearchIndex.value = (activeSearchIndex.value + 1) % searchMatches.value.length
+  void jumpToSearchMatch(activeSearchIndex.value)
+}
+
+async function jumpToSearchMatch(index: number) {
+  const match = searchMatches.value[index]
+  if (!match || !currentDocument.value) {
+    return
+  }
+
+  activeSearchIndex.value = index
+
+  if (currentSheet.value) {
+    const queryText = query.value.trim().toLowerCase()
+    const rowPosition = sortedRows.value.findIndex(({ row }) => row.join(' ').toLowerCase().includes(queryText))
+    if (rowPosition >= 0) {
+      tablePage.value = Math.floor(rowPosition / TABLE_PAGE_SIZE) + 1
+      await nextTick()
+      document.querySelector('.reader-surface')?.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'start' })
+    }
+    return
+  }
+
+  await nextTick()
+  const target = findSearchTarget(match.preview)
+  target?.scrollIntoView({ behavior: preferredScrollBehavior(), block: 'center' })
+}
+
+function findSearchTarget(preview: string): HTMLElement | null {
+  const root = currentDocument.value?.kind === 'html' && htmlInteractivePreview.value
+    ? htmlPreviewRef.value?.contentDocument?.body
+    : document.querySelector<HTMLElement>('.reader-surface')
+
+  if (!root) {
+    return null
+  }
+
+  const needle = query.value.trim().toLowerCase()
+  const candidates = Array.from(root.querySelectorAll<HTMLElement>('p, li, td, th, h1, h2, h3, pre, mark, span'))
+  return candidates.find((element) => element.textContent?.toLowerCase().includes(needle))
+    ?? candidates.find((element) => preview && element.textContent?.includes(preview))
+    ?? null
+}
+
+function preferredScrollBehavior(): ScrollBehavior {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+}
+
+async function refreshRecents() {
+  recents.value = await listRecents()
+  void refreshStorageEstimate()
+}
+
+async function refreshStorageEstimate() {
+  if (!navigator.storage?.estimate) {
+    storageUsageText.value = '当前浏览器不支持估算'
+    storagePersisted.value = null
+    return
+  }
+
+  try {
+    const estimate = await navigator.storage.estimate()
+    const usage = estimate.usage ?? 0
+    const quota = estimate.quota ?? 0
+    storageUsageText.value = quota > 0
+      ? `约 ${formatBytes(usage)} / ${formatBytes(quota)}`
+      : `约 ${formatBytes(usage)}`
+    storagePersisted.value = navigator.storage.persisted
+      ? await navigator.storage.persisted()
+      : null
+  } catch {
+    storageUsageText.value = '当前浏览器暂无法估算'
+    storagePersisted.value = null
+  }
+}
+
+async function requestPersistentStorage() {
+  if (!navigator.storage?.persist) {
+    toast.value = '当前浏览器不支持主动申请持久化存储。'
+    return
+  }
+
+  try {
+    storagePersisted.value = await navigator.storage.persist()
+    toast.value = storagePersisted.value
+      ? '已获得持久化存储授权。'
+      : '浏览器暂未授予持久化存储，仍会按系统策略管理空间。'
+  } catch {
+    error.value = '申请持久化存储失败，浏览器仍会按系统策略管理空间。'
+  }
+  await refreshStorageEstimate()
+}
+
+function updateOnlineState() {
+  isOffline.value = !navigator.onLine
+}
+
+function handlePwaUpdateAvailable(event: Event) {
+  swUpdate.value = (event as CustomEvent<{ updateSW: (reloadPage?: boolean) => Promise<void> }>).detail.updateSW
+}
+
+function handlePwaOfflineReady() {
+  toast.value = '应用静态资源已可离线打开。'
+}
+
+async function refreshForUpdate() {
+  if (draftAutosave.isDirty()) {
+    await draftAutosave.flush()
+    if (draftAutosave.isDirty()) {
+      error.value = '还有未保存草稿，已暂停刷新更新。请先导出或稍后重试。'
+      return
+    }
+  }
+
+  await swUpdate.value?.(true)
 }
 
 function captureInstallPrompt(event: Event) {
@@ -621,11 +884,6 @@ function releasePdfObjectUrl(documentValue: ParsedDocument | null) {
   if (documentValue?.pdfObjectUrl) {
     URL.revokeObjectURL(documentValue.pdfObjectUrl)
   }
-}
-
-function copySearchPreview(preview: string) {
-  void navigator.clipboard?.writeText(preview)
-  toast.value = '已复制命中片段。'
 }
 
 function getViewOptions(document: ParsedDocument): Array<{ value: ReaderViewMode; label: string }> {
@@ -829,13 +1087,24 @@ function formatKind(kind: string): string {
             </select>
           </label>
 
-          <label class="setting-row">
-            <span>
-              <strong>远程图片</strong>
-              <small>默认阻止导入内容加载外部资源</small>
-            </span>
-            <input v-model="settings.loadRemoteImages" type="checkbox" />
-          </label>
+          <section class="storage-panel" aria-labelledby="storage-title">
+            <div>
+              <strong id="storage-title">本机存储</strong>
+              <small>{{ storageUsageText }}。容量为浏览器估算值，不会上传。</small>
+              <small>
+                {{
+                  storagePersisted === null
+                    ? '当前浏览器未返回持久化状态。'
+                    : storagePersisted
+                      ? '已获得持久化存储，但浏览器仍可能按系统策略管理数据。'
+                      : '尚未获得持久化存储，浏览器可能在空间紧张时清理数据。'
+                }}
+              </small>
+            </div>
+            <button class="text-button" type="button" @click="requestPersistentStorage">
+              申请持久化存储
+            </button>
+          </section>
 
           <StatusNotice v-if="installPrompt">
             安装为应用后，可从支持的手机或电脑文件管理器选择“用轻阅档打开”。
@@ -848,6 +1117,17 @@ function formatKind(kind: string): string {
 
           <StatusNotice>
             文件内容、草稿、收藏和阅读位置仅保存在当前浏览器。Service Worker 只缓存应用静态资源，不默认缓存用户导入文件。
+          </StatusNotice>
+
+          <StatusNotice v-if="swUpdate">
+            检测到新版本。保存当前草稿后可刷新更新。
+            <button class="text-button inline-action" type="button" @click="refreshForUpdate">
+              刷新更新
+            </button>
+          </StatusNotice>
+
+          <StatusNotice v-if="isOffline" tone="warning">
+            当前处于离线状态。已缓存的应用可继续打开，本机文件仍只在浏览器内处理。
           </StatusNotice>
 
           <button class="danger-button full" type="button" @click="clearAllData">
@@ -920,12 +1200,24 @@ function formatKind(kind: string): string {
           </StatusNotice>
         </div>
 
+        <div v-if="query" class="search-status" aria-live="polite">
+          <span v-if="searchMatches.length">
+            命中 {{ searchMatches.length }} 处，当前第 {{ activeSearchIndex + 1 }} 处
+          </span>
+          <span v-else>未找到匹配内容</span>
+          <div v-if="searchMatches.length" class="search-nav">
+            <button type="button" @click="previousSearchMatch">上一个</button>
+            <button type="button" @click="nextSearchMatch">下一个</button>
+          </div>
+        </div>
+
         <div v-if="searchMatches.length" class="search-results" aria-label="搜索结果">
           <button
             v-for="match in searchMatches.slice(0, 6)"
             :key="match.index"
             type="button"
-            @click="copySearchPreview(match.preview)"
+            :class="{ active: activeSearchMatch?.index === match.index }"
+            @click="jumpToSearchMatch(searchMatches.indexOf(match))"
           >
             <Search :size="15" aria-hidden="true" />
             <span>{{ match.preview }}</span>
@@ -946,8 +1238,8 @@ function formatKind(kind: string): string {
 
         <section v-if="currentSheet" class="table-tools" aria-label="表格工具">
           <div class="table-summary">
-            <strong>{{ filteredRows.length }}</strong>
-            <span>条结果 · {{ shownColumnIndexes.length }} 列，共 {{ currentSheet.rows.length }} 行</span>
+            <strong>{{ sortedRows.length }}</strong>
+            <span>条结果 · {{ shownColumnIndexes.length }} 列，共 {{ currentSheet.rowCount }} 行</span>
           </div>
 
           <div class="table-tool-grid">
@@ -963,7 +1255,7 @@ function formatKind(kind: string): string {
 
             <label class="table-control table-filter-input">
               <span>包含内容</span>
-              <input v-model="filterValue" type="search" :disabled="filterColumn === null" placeholder="输入筛选文字" />
+              <input v-model="filterValueInput" type="search" :disabled="filterColumn === null" placeholder="输入筛选文字" />
             </label>
 
             <label class="table-control">
@@ -1004,6 +1296,17 @@ function formatKind(kind: string): string {
               重置
             </button>
           </div>
+
+          <nav class="table-pagination" aria-label="表格分页">
+            <button type="button" :disabled="currentTablePage <= 1" @click="previousTablePage">
+              上一页
+            </button>
+            <span aria-live="polite">第 {{ currentTablePage }} / {{ totalTablePages }} 页</span>
+            <button type="button" :disabled="currentTablePage >= totalTablePages" @click="nextTablePage">
+              下一页
+            </button>
+            <small>{{ tableRangeText }}</small>
+          </nav>
         </section>
 
         <article class="reader-surface" :class="[`kind-${currentDocument.kind}`, `mode-${currentDocument.viewMode}`, settings.tableDensity]">
@@ -1075,9 +1378,6 @@ function formatKind(kind: string): string {
                 </tbody>
               </table>
             </div>
-            <p v-if="visibleRows.length < filteredRows.length" class="table-note">
-              当前仅渲染前 250 条匹配结果以保持手机流畅，可继续缩小搜索范围。
-            </p>
           </template>
 
           <template v-else-if="currentDocument.kind === 'pdf' && currentDocument.pdfObjectUrl">
@@ -1160,7 +1460,7 @@ function formatKind(kind: string): string {
       <footer class="reader-toolbar" :class="{ 'pdf-toolbar': currentDocument.kind === 'pdf' }">
         <label v-if="currentDocument.kind !== 'pdf'" class="toolbar-search">
           <Search :size="18" aria-hidden="true" />
-          <input v-model="query" type="search" placeholder="搜索内容" />
+          <input v-model="queryInput" type="search" placeholder="搜索内容" />
         </label>
         <div v-else class="toolbar-search pdf-toolbar-note">
           <Search :size="18" aria-hidden="true" />
@@ -1185,7 +1485,7 @@ function formatKind(kind: string): string {
         v-if="showExport"
         :document="currentDocument"
         :filtered-document="filteredExportDocument"
-        :filtered-row-count="filteredRows.length"
+        :filtered-row-count="sortedRows.length"
         @close="showExport = false"
         @done="(message) => { toast = message; showExport = false }"
         @error="(message) => { error = message }"
@@ -1211,6 +1511,9 @@ function formatKind(kind: string): string {
       <LoaderCircle class="spin" :size="28" aria-hidden="true" />
       <strong>{{ busy.label }}</strong>
       <span>{{ busy.detail }}</span>
+      <button v-if="parseController" class="text-button" type="button" @click="cancelParsing">
+        取消
+      </button>
     </div>
 
     <div v-if="toast" class="toast success" role="status">

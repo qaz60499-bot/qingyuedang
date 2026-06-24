@@ -32,7 +32,7 @@
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  letter-spacing: 0.005em;
+  letter-spacing: 0;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -804,6 +804,37 @@ h3 {
   gap: 8px;
 }
 
+.search-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: var(--tap);
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  color: var(--muted);
+  background: var(--surface);
+}
+
+.search-nav {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.search-nav button,
+.table-pagination button {
+  min-height: var(--tap);
+  padding: 0 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  color: var(--primary);
+  background: var(--primary-soft);
+  font-weight: 720;
+}
+
 .search-results button {
   display: flex;
   align-items: flex-start;
@@ -815,6 +846,11 @@ h3 {
   color: var(--text);
   text-align: left;
   background: var(--surface);
+}
+
+.search-results button.active {
+  border-color: color-mix(in srgb, var(--primary), transparent 30%);
+  background: var(--primary-soft);
 }
 
 .sheet-tabs {
@@ -931,6 +967,50 @@ h3 {
   align-items: center;
   gap: 12px;
   min-width: 0;
+}
+
+.table-pagination {
+  display: grid;
+  grid-template-columns: minmax(88px, auto) minmax(0, 1fr) minmax(88px, auto);
+  align-items: center;
+  gap: 8px;
+}
+
+.table-pagination span,
+.table-pagination small {
+  text-align: center;
+}
+
+.table-pagination span {
+  color: var(--text);
+  font-weight: 750;
+}
+
+.table-pagination small {
+  grid-column: 1 / -1;
+  color: var(--muted);
+}
+
+.storage-panel {
+  display: grid;
+  gap: 12px;
+  padding: 13px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--surface-2);
+}
+
+.storage-panel > div {
+  display: grid;
+  gap: 4px;
+}
+
+.storage-panel small {
+  color: var(--muted);
+}
+
+.inline-action {
+  margin-left: 8px;
 }
 
 .inline-check {

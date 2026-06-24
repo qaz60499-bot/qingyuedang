@@ -98,7 +98,6 @@ export interface AppSettings {
   theme: ThemeMode
   fontScale: number
   tableDensity: 'comfortable' | 'compact'
-  loadRemoteImages: boolean
 }
 
 export interface ExportOption {

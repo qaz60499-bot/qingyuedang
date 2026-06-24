@@ -1,5 +1,5 @@
 import MarkdownIt from 'markdown-it'
-import type { AppSettings, ParsedDocument } from '../app/types'
+import type { ParsedDocument } from '../app/types'
 import { getLottieMetadata } from '../parsers/lottie'
 import { sanitizeImportedHtml } from '../security/sanitize'
 import { escapeHtml } from '../utils/search'
@@ -13,7 +13,6 @@ const md = new MarkdownIt({
 export function updateSourceDocument(
   document: ParsedDocument,
   value: string,
-  settings: AppSettings,
 ): ParsedDocument {
   const next: ParsedDocument = {
     ...document,
@@ -24,14 +23,14 @@ export function updateSourceDocument(
 
   if (document.kind === 'md') {
     const rendered = md.render(value)
-    const sanitized = sanitizeImportedHtml(rendered, settings)
+    const sanitized = sanitizeImportedHtml(rendered)
     next.safeHtml = sanitized.html
     next.textContent = stripHtml(sanitized.html)
     next.warnings = mergeWarnings(document.warnings, sanitized.warnings)
   }
 
   if (document.kind === 'html') {
-    const sanitized = sanitizeImportedHtml(value, settings)
+    const sanitized = sanitizeImportedHtml(value)
     next.safeHtml = sanitized.html
     next.textContent = stripHtml(sanitized.html)
     next.warnings = mergeWarnings(

@@ -4,7 +4,7 @@ import type { AppSettings, DraftRecord, ParsedDocument, ReadingProgress, RecentR
 
 interface SettingRecord {
   key: string
-  value: AppSettings
+  value: unknown
 }
 
 class LightDocDatabase extends Dexie {
@@ -56,7 +56,7 @@ export async function saveRecent(document: ParsedDocument): Promise<void> {
   await db.recents.put(JSON.parse(JSON.stringify(record)) as RecentRecord)
 }
 
-export async function saveDraft(document: ParsedDocument): Promise<void> {
+export async function saveDraft(document: ParsedDocument): Promise<number> {
   const updatedAt = Date.now()
   const plainDocument = JSON.parse(JSON.stringify({
     ...document,
@@ -75,6 +75,7 @@ export async function saveDraft(document: ParsedDocument): Promise<void> {
   })
 
   await db.recents.update(document.id, { draftUpdatedAt: updatedAt })
+  return updatedAt
 }
 
 export async function getDraft(id: string): Promise<DraftRecord | undefined> {
@@ -126,10 +127,47 @@ export async function clearLocalData(): Promise<void> {
 
 export async function loadSettings(): Promise<AppSettings> {
   const record = await db.settings.get('app')
-  return record?.value ?? DEFAULT_SETTINGS
+  return normalizeSettings(record?.value)
 }
 
 export async function saveSettings(settings: AppSettings): Promise<void> {
   const value = JSON.parse(JSON.stringify(settings)) as AppSettings
   await db.settings.put({ key: 'app', value })
+}
+
+export function isQuotaExceededError(error: unknown): boolean {
+  if (!(error instanceof DOMException)) {
+    return false
+  }
+
+  return error.name === 'QuotaExceededError'
+    || error.name === 'NS_ERROR_DOM_QUOTA_REACHED'
+    || error.code === 22
+    || error.code === 1014
+}
+
+export function storageErrorMessage(error: unknown): string {
+  if (isQuotaExceededError(error)) {
+    return '本机存储空间不足。请清理旧草稿、导出重要内容后重试。'
+  }
+
+  return error instanceof Error ? error.message : '本机保存失败，请稍后重试。'
+}
+
+export function normalizeSettings(value: unknown): AppSettings {
+  const record = typeof value === 'object' && value !== null
+    ? value as Partial<AppSettings>
+    : undefined
+
+  return {
+    theme: record?.theme === 'light' || record?.theme === 'dark' || record?.theme === 'system'
+      ? record.theme
+      : DEFAULT_SETTINGS.theme,
+    fontScale: typeof record?.fontScale === 'number'
+      ? Math.min(1.25, Math.max(0.9, record.fontScale))
+      : DEFAULT_SETTINGS.fontScale,
+    tableDensity: record?.tableDensity === 'compact' || record?.tableDensity === 'comfortable'
+      ? record.tableDensity
+      : DEFAULT_SETTINGS.tableDensity,
+  }
 }

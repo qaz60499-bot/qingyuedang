@@ -19,7 +19,7 @@ export async function parseDocx(file: File, context: ParseContext): Promise<Pars
     },
   )
   const textResult = await mammoth.extractRawText({ arrayBuffer: buffer })
-  const sanitized = sanitizeImportedHtml(htmlResult.value, context.settings)
+  const sanitized = sanitizeImportedHtml(htmlResult.value)
 
   return createBaseDocument(context, {
     title: file.name,

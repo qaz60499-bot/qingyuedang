@@ -1,30 +1,36 @@
 import ExcelJS from 'exceljs'
+import { FILE_LIMITS } from '../app/constants'
 import type { ParsedDocument, TableCellValue } from '../app/types'
 import { matrixToSheet } from './parseCsv'
-import { createBaseDocument, type ParseContext } from './index'
+import { createBaseDocument, throwIfAborted, type ParseContext } from './index'
 
 export async function parseXlsx(file: File, context: ParseContext): Promise<ParsedDocument> {
   const buffer = await file.arrayBuffer()
+  throwIfAborted(context)
   context.report('parse', '解析工作簿')
 
   const workbook = new ExcelJS.Workbook()
   await workbook.xlsx.load(buffer)
+  throwIfAborted(context)
 
   const sheets = workbook.worksheets.map((worksheet) => {
     const matrix: TableCellValue[][] = []
     const rowCount = worksheet.actualRowCount || worksheet.rowCount
     const colCount = worksheet.actualColumnCount || worksheet.columnCount
+    const visibleRowCount = Math.min(rowCount, FILE_LIMITS.maxTableRows)
+    const visibleColCount = Math.min(colCount, FILE_LIMITS.maxTableCols)
 
-    for (let rowIndex = 1; rowIndex <= rowCount; rowIndex += 1) {
+    for (let rowIndex = 1; rowIndex <= visibleRowCount; rowIndex += 1) {
       const row: TableCellValue[] = []
-      for (let colIndex = 1; colIndex <= colCount; colIndex += 1) {
+      for (let colIndex = 1; colIndex <= visibleColCount; colIndex += 1) {
         row.push(normalizeExcelValue(worksheet.getCell(rowIndex, colIndex).value))
       }
       matrix.push(row)
     }
 
-    return matrixToSheet(worksheet.name, matrix)
+    return matrixToSheet(worksheet.name, matrix, rowCount, colCount)
   })
+  throwIfAborted(context)
 
   if (sheets.length === 0) {
     throw new Error('工作簿中没有可读取的工作表。')
@@ -43,7 +49,9 @@ export async function parseXlsx(file: File, context: ParseContext): Promise<Pars
     sheets,
     activeSheetIndex: 0,
     warnings: sheets.some((sheet) => sheet.truncated)
-      ? ['部分工作表行列较多，当前版本限制首屏渲染数量以保护手机性能。']
+      ? sheets
+          .filter((sheet) => sheet.truncated)
+          .map((sheet) => `工作表“${sheet.name}”共有 ${sheet.rowCount} 行、${sheet.colCount} 列，当前为保护手机性能，仅载入前 ${Math.min(sheet.rowCount, FILE_LIMITS.maxTableRows)} 行、${Math.min(sheet.colCount, FILE_LIMITS.maxTableCols)} 列。`)
       : [],
   })
 }
